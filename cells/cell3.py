@@ -124,7 +124,7 @@ def start_ngrok_tunnel(previous, token):
         raise
 
 
-def start_tunnel(previous):
+def _start_cloudflared_tunnel(previous):
     if not health_ok(GATE_HEALTH):
         raise RuntimeError('口令门禁未就绪，请先运行 ③ 格。')
     binary = TUNNEL_BINARY
@@ -173,6 +173,21 @@ def start_tunnel(previous):
             stop_process(proc)
             raise
     raise RuntimeError('隧道还未通过健康检查：\n' + last_log)
+
+
+def start_tunnel(previous):
+    """③ 格和 ④ 格共用：先试 trycloudflare，失败且配置了 NGROK_AUTHTOKEN 时自动切 ngrok。"""
+    try:
+        return _start_cloudflared_tunnel(previous)
+    except RuntimeError as cf_err:
+        ntok = _ngrok_token()
+        if not ntok:
+            raise
+        print('⚠️ trycloudflare 临时隧道未拿到：', str(cf_err).splitlines()[-1], flush=True)
+        print('🔁 正在切换 ngrok 备用隧道…', flush=True)
+        proc, ng_url = start_ngrok_tunnel(None, ntok)
+        print('   ℹ️ 首次打开如见 ngrok 蓝色提示页，点一次「Visit Site」即可。', flush=True)
+        return proc, ng_url
 
 COMFY = Path('/content/ComfyUI')
 APP = Path('/content/minimax-h3-colab/toybox')
@@ -905,31 +920,16 @@ if TUNNEL:
         tun, url = _reused
         print('♻️ 沿用现有隧道（免重复申请）：', tunnel_link(url, TOYBOX_TOKEN))
     else:
-        _tun_err = None
         try:
             tun, url = start_tunnel(globals().get('tun'))
             print('📱 手机／电脑都能开的网址：', tunnel_link(url, TOYBOX_TOKEN))
-        except RuntimeError as _err:
-            _tun_err = _err
+        except RuntimeError as _tun_err:
             tun, url = None, None
-            print('⚠️ trycloudflare 临时隧道未拿到：', str(_err).splitlines()[-1])
-        if url is None:
-            _ntok = _ngrok_token()
-            if _ntok:
-                print('🔁 正在切换 ngrok 备用隧道…', flush=True)
-                try:
-                    tun, url = start_ngrok_tunnel(globals().get('tun'), _ntok)
-                    print('📱 手机／电脑都能开的网址（ngrok）：', tunnel_link(url, TOYBOX_TOKEN))
-                    print('   ℹ️ 首次打开如见 ngrok 蓝色提示页，点一次「Visit Site」即可。')
-                except RuntimeError as _ng_err:
-                    _tun_err = _ng_err
-                    tun, url = None, None
-                    print('⚠️ ngrok 备用隧道也未就绪：', str(_ng_err).splitlines()[-1])
-        if url is None:
+            print('⚠️ 公网隧道未拿到：', str(_tun_err).splitlines()[-1])
             try:
                 from google.colab import output as _co
                 _co.serve_kernel_port_as_window(8191, anchor_text='🧸 打开 H3 Toybox（Colab 直连，先用这个）')
-                print('ℹ️ 已自动切到 Colab 直连（同一 Google 账号可用，打开后输入上方口令）。')
+                print('ℹ️ 已自动切到 Colab 直连（同一 Google 账号可用，打开后输入上方口令；稍后可单跑 ④ 格重试公网隧道）。')
                 if not _ngrok_token():
                     print('💡 提示：在 Colab 左侧 🔑 密钥添加 NGROK_AUTHTOKEN 并开启笔记本访问，即可自动启用 ngrok 备用隧道。')
             except Exception:
