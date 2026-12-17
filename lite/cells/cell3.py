@@ -1,0 +1,39 @@
+"""Entry point for the Lite notebook. Stage one consistent GitHub snapshot."""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+
+def _load_lite(bundle):
+    names = ("colab.py", "launch.py", "qwen_graph.py", "media_graph.py", "authproxy.py",
+             "tunnel.py", "zh_cn.json", "static/app.js", "static/index.html", "static/style.css")
+    root = bundle.namelist()[0].split("/")[0]
+    sources = {name: bundle.read(f"{root}/lite/{name}") for name in names}
+    digest = hashlib.sha256()
+    for name, data in sources.items():
+        if name.endswith(".py"):
+            compile(data, name, "exec")
+        if name.endswith(".json"):
+            json.loads(data)
+        digest.update(hashlib.sha256(data).digest())
+    version = digest.hexdigest()
+    folder = Path("/content/h3toybox_lite") / "runtime" / version
+    if not folder.is_dir():
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+            stage = Path(tmp) / "lite"
+            for name, data in sources.items():
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            stage.rename(folder)
+    return runpy.run_path(str(folder / "colab.py")), version
+
+
+if "QWEN" not in globals() or "INSTALL_IMAGE" not in globals():
+    raise RuntimeError("请先运行 Lite 的 Qwen 版②。")
+_lite_state = globals().get("_lite_state", {})
+_lite, _version = _load_lite(_bundle)
+_lite["start"](_lite_state, SAVE_TO_DRIVE, SAVE_API_KEYS, INSTALL_IMAGE, QWEN, _version, TUNNEL)

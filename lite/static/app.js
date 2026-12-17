@@ -16,7 +16,7 @@ const PLACEHOLDER = {
 const TASK_NAME = { Ref2VA: "参考", T2VA: "纯文字", I2VA: "首帧", FL2VA: "首尾帧", L2VA: "尾帧", T2I: "文生图", Edit: "参考生图" };
 const REF_HINT = {
   ref: "在素材库按「＋参考」加入，再用 <b>@</b> 标记；视频可以切成「延伸」",
-  image: "最多 8 张参考图，用 <b>@</b> 标记；不标记就照顺序全部使用",
+  image: "Noct-Q V4 · 支持多张参考图，用 <b>@</b> 标记；不标记就照顺序全部使用",
   agent: "角色、场景的参考图（照顺序叫 图片1、图片2…），规划模型会决定每一段用哪几张",
 };
 // tray-using modes that only take pictures
@@ -788,7 +788,7 @@ async function loadConfig() {
 // The rewriter is optional (Colab can skip its 7 GB download): without it, the switch turns off.
 async function checkRewriter() {
   const rw = state.config.config.rewriter;
-  // pictures are rewritten with the P-H3 spec, which only remote providers run (the local 9B is H3-only)
+  // pictures are rewritten with the image model spec, which only remote providers run (the local 9B is H3-only)
   const imageLocal = state.mode === "image" && (rw.provider || "local") === "local";
   let ok = !imageLocal && rw.provider && rw.provider !== "local";
   if (!ok && !imageLocal) {

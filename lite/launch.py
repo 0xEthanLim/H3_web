@@ -1,5 +1,6 @@
 """Launch from the upstream toybox directory. Keep its models, workflow and job format."""
 import json
+import os
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -9,6 +10,10 @@ from media_graph import send_media
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path.cwd()))
 import server as upstream
+
+if os.environ.get("H3_LITE_QWEN") == "1":
+    from qwen_graph import install
+    install(upstream)
 
 MESSAGES = json.loads((HERE / "zh_cn.json").read_text(encoding="utf-8"))
 PAGES = {"/": "index.html", "/static/index.html": "index.html",

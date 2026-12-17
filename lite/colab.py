@@ -2,8 +2,7 @@
 import json
 import os
 from pathlib import Path
-import re
-import secrets
+import runpy
 import socket
 import subprocess
 import sys
@@ -14,9 +13,6 @@ ROOT = Path(__file__).resolve().parent
 COMFY = Path("/content/ComfyUI")
 APP = Path("/content/minimax-h3-colab/toybox")
 LOCAL = Path("/content/h3toybox_lite")
-PH3 = ("loras/p-h3-image_lora_bf16.safetensors",
-       "text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors",
-       "vae/p-h3-image_vae_int8_convrot.safetensors")
 
 
 def alive(proc):
@@ -62,10 +58,9 @@ def spawn(state, name, args, cwd, url, **env):
     raise RuntimeError(f"{name} 未能启动，请查看 {log}")
 
 
-def launch(state, drive_enabled, save_keys):
-    from google.colab import output
+def launch(state, drive_enabled, save_keys, installed, weights, revision):
     if not (COMFY / "main.py").is_file() or not (APP / "server.py").is_file():
-        raise RuntimeError("请先运行原版 ①②。")
+        raise RuntimeError("请先运行①②。")
     check_ports(state)
     if "h3-media-delete" in (APP / "server.py").read_text(encoding="utf-8"):
         raise RuntimeError("检测到完整版后端。请使用独立运行环境，避免混用。")
@@ -86,22 +81,40 @@ def launch(state, drive_enabled, save_keys):
                skills_dir="/content/t8-enhancer/directional_skills", free_after_rewrite=True)
     cfg.pop("guides", None)
     cfg["agent"] = dict(cfg.get("agent") or {}, provider="gemini")
-    installed = all((COMFY / "models" / f).is_file() for f in PH3)
-    cfg["image"] = dict(cfg.get("image") or {}, engine="ph3", installed=installed)
+    if installed:
+        for key, meta in weights.items():
+            path = COMFY / "models" / key
+            if not path.is_file() or path.stat().st_size != meta[3]:
+                raise RuntimeError(f"请重跑②补齐 {key}")
+    cfg["image"] = dict(cfg.get("image") or {}, engine="qwen", installed=installed,
+                        unet="NoctQ_V4_int8_convrot.safetensors",
+                        clip="qwen3vl_8b_int8_convrot.safetensors", vae="qwen_image_2.1_vae_bf16.safetensors",
+                        spec_t2i=str(APP/"guides/qwen_image_2.1_t2i_spec.txt"),
+                        spec_edit=str(APP/"guides/qwen_image_2.1_edit_spec.txt"))
     keyfile = (data if save_keys else LOCAL) / "secrets.json"
     # Keep a warm engine for UI-only reloads. Discover newly installed models after ②.
     signature = (str(output_root), tuple(sorted(str(p) for p in (COMFY / "models").rglob("*.safetensors"))))
     reuse = alive(state.get("comfy")) and state.get("signature") == signature
+    app_signature = (revision, signature, installed, save_keys)
     if alive(state.get("toybox")) and alive(state.get("comfy")):
+        if reuse and state.get("app_signature") == app_signature:
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8190/api/config", timeout=5) as r:
+                    if "config" in json.load(r):
+                        print("已复用 ComfyUI 和 Toybox。")
+                        return
+            except (OSError, ValueError):
+                pass
         with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=5) as r:
             queue = json.load(r)
         if queue.get("queue_running") or queue.get("queue_pending"):
-            raise RuntimeError("正在生成，请等队列结束再重跑 ③。打开手机网址可直接运行 ④。")
-    stop(state.get("toybox"))
+            print("队列中有任务，保留当前服务，仅更新访问入口。任务结束后重跑③应用新设置。")
+            return
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(cfg_path)
     if not reuse:
+        stop(state.get("toybox"))
         stop(state.get("comfy"))
         print("正在启动 ComfyUI…")
         spawn(state, "comfy", ["main.py", "--listen", "127.0.0.1", "--port", "8188",
@@ -109,67 +122,40 @@ def launch(state, drive_enabled, save_keys):
         state["signature"] = signature
     else:
         print("已沿用运行中的 ComfyUI。")
+    if installed:
+        for node in ("TextEncodeQwenImage21", "QwenImage21Cache"):
+            with urllib.request.urlopen("http://127.0.0.1:8188/object_info/"+node, timeout=30) as r:
+                if node not in json.load(r):
+                    raise RuntimeError(f"ComfyUI 缺少 {node}，请更新①，或取消生图重跑②③。")
+    stop(state.get("toybox"))
     spawn(state, "toybox", [str(ROOT / "launch.py")], APP, "http://127.0.0.1:8190/api/config",
-          H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
-    print("已启用 H3 视频和音频。", "已安装 P-H3 生图。" if installed else "未安装 P-H3，已隐藏图片页。")
+          H3_LITE_QWEN="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
+    state["app_signature"] = app_signature
+    print("已启用 H3 视频和音频。", "已安装 Qwen Noct-Q V4 生图。" if installed else "未安装 Qwen Noct-Q V4，已隐藏图片页。")
     print("作品和素材目录", data)
     if not drive_enabled:
         print("⚠️ 当前使用临时存储，请在运行环境释放前下载原片。")
-    print("使用与 Colab 相同的 Google 账号打开。手机访问请运行 ④。")
-    output.serve_kernel_port_as_window(8190, anchor_text="打开 H3 Toybox Lite")
 
 
-def healthy(url):
-    try:
-        with urllib.request.urlopen(url + "/__health", timeout=4) as response:
-            return response.read(16) == b"ok"
-    except OSError:
-        return False
-
-
-def mobile(state):
-    if not alive(state.get("toybox")):
-        raise RuntimeError("请先运行 ③。")
+def mobile(state, force=False):
     check_ports(state)
-    if not alive(state.get("gate")):
-        state["password"] = secrets.token_urlsafe(12)
-        spawn(state, "gate", [str(ROOT / "authproxy.py")], ROOT,
-              "http://127.0.0.1:8191/__health", H3_GATE_TOKEN=state["password"])
-    if alive(state.get("tunnel")) and healthy(state["url"]):
-        print("手机访问网址", state["url"])
-        print("访问口令", state["password"])
-        return
-    stop(state.get("tunnel"))
-    binary = LOCAL / "cloudflared"
-    log = LOCAL / "tunnel.log"
-    if not binary.is_file():
-        tmp = binary.with_suffix(".download")
-        subprocess.run(["wget", "-q", "-O", str(tmp),
-                        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"],
-                       check=True, timeout=90)
-        tmp.chmod(0o755)
-        tmp.replace(binary)
-    for delay in (0, 5, 12):
-        time.sleep(delay)
-        with log.open("w") as out:
-            proc = subprocess.Popen([str(binary), "tunnel", "--no-autoupdate", "--url",
-                                     "http://127.0.0.1:8191"], stdout=out, stderr=subprocess.STDOUT)
-        state["tunnel"] = proc
-        state["url"] = ""
-        deadline = time.monotonic() + 75
+    tunnel = runpy.run_path(str(ROOT / "tunnel.py"))
+    return tunnel["connect"](state, ROOT, LOCAL, alive, stop, spawn, force)
+
+
+def start(state, drive_enabled, save_keys, installed, weights, revision, public):
+    if not public:
+        stop(state.get("tunnel"))
+        stop(state.get("gate"))
+        state.pop("url", None)
+        state.pop("password", None)
+    launch(state, drive_enabled, save_keys, installed, weights, revision)
+    if public:
         try:
-            while alive(proc) and time.monotonic() < deadline:
-                match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", log.read_text(errors="replace"))
-                if match and healthy(match.group()):
-                    state["url"] = match.group()
-                    print("手机访问网址", state["url"])
-                    print("访问口令", state["password"])
-                    print("仅供本人使用，分享笔记本前请清除输出。")
-                    return
-                time.sleep(1)
-        finally:
-            if not state["url"]:
-                stop(proc)
-        if "429" not in log.read_text(errors="replace"):
-            break
-    print("手机隧道暂不可用。③ 的 Colab 入口仍可用，稍后单独重跑 ④ 即可。")
+            if mobile(state):
+                return
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print("公网入口启动失败，保留当前生成服务。", exc)
+    from google.colab import output
+    print("以下为当前 Colab 会话内的网页。")
+    output.serve_kernel_port_as_iframe(8190, width="100%", height=780)
