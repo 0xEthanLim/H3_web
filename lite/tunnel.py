@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from urllib.parse import urlencode
 import urllib.request
 
 GATE = "http://127.0.0.1:8191"
@@ -148,9 +149,11 @@ def connect(state, root, local, alive, stop, spawn, force=False):
             return False
     else:
         print("已复用在线隧道。")
-    print("📱 手机 / 电脑共用网址", url + "/")
-    print("🔐 访问口令", state["password"])
+    # Gate exchanges k for an HttpOnly cookie and redirects to a clean URL.
+    login_url = url + "/?" + urlencode({"k": state["password"]})
+    print("📱 手机 / 电脑一键登录（请复制下面的完整链接）")
+    print(login_url)
     if NG_URL.fullmatch(url):
         print("如出现 ngrok 提示，请点击 Visit Site。")
-    print("请勿分享网址和口令。分享笔记本前请清除运行输出。")
+    print("完整链接可直接访问你的工作区，请勿转发或截图。分享笔记本前请清除输出。")
     return True
