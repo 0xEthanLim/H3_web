@@ -62,6 +62,50 @@ def spawn(state, name, args, cwd, url, **env):
     raise RuntimeError(f"{name} 未能启动，请查看 {log}")
 
 
+class UpdateDeferred(Exception):
+    pass
+
+
+def check_busy():
+    def read(port, path):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/{path}", timeout=5) as r:
+            return json.load(r)
+
+    def current():
+        q = read(8188, "queue")
+        return [row[1] for row in q["queue_running"]], q["queue_pending"]
+
+    running, pending = current()
+    if not running and not pending:
+        return
+    busy = "原服务继续运行。请在任务页取消等待项，等队列清空后重跑③。"
+    if len(running) != 1 or pending:
+        raise UpdateDeferred(busy)
+    pid = running[0]
+    def active():
+        return [t for t in read(8190, "api/studio/queue")["items"] if t["state"] != "failed"]
+
+    items = active()
+    if len(items) != 1 or items[0].get("job") != pid or items[0]["state"] != "running":
+        raise UpdateDeferred(busy)
+    print(f"当前任务 {pid[:8]} 正在生成。停止会丢失本次进度，已完成作品保留。")
+    if input("输入 STOP 并回车停止当前任务并更新，直接回车保留任务：").strip() != "STOP":
+        raise UpdateDeferred("已保留任务，原服务继续运行。完成后请重跑③。")
+    if current() != ([pid], []) or active() != items:
+        raise UpdateDeferred("队列已变化，未发送停止指令。请核对后重跑③。")
+    req = urllib.request.Request("http://127.0.0.1:8188/interrupt",
+        data=json.dumps({"prompt_id":pid}).encode(), headers={"Content-Type":"application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        if r.status not in (200, 204):
+            raise UpdateDeferred("停止未确认，请检查任务页。")
+    print("已请求停止，正在等旧服务完成状态同步…")
+    for _ in range(60):
+        time.sleep(1)
+        if current() == ([], []) and not active():
+            return
+    raise UpdateDeferred("旧服务尚未空闲，请核对任务页后重跑③。")
+
+
 def launch(state, drive_enabled, save_keys, installed, weights, revision):
     if not (COMFY / "main.py").is_file() or not (APP / "server.py").is_file():
         raise RuntimeError("请先运行①②。")
@@ -112,19 +156,16 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
                         return
             except (OSError, ValueError):
                 pass
-        with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=5) as r:
-            queue = json.load(r)
-        if queue.get("queue_running") or queue.get("queue_pending"):
-            raise RuntimeError("当前有生成任务，原服务继续运行。请等队列清空后重跑③应用新设置。")
+        check_busy()
     if alive(state.get("toybox")):
         for file, active in (("jobs.json", {"queued", "running", "joining"}),
                              ("agent_runs.json", {"queued", "planning", "generating"})):
             path = previous.parent / file
             if path.is_file() and any(j.get("status") in active for j in json.loads(path.read_text("utf8"))):
-                raise RuntimeError("请打开网页等任务和短片合并结束，再运行③。")
+                raise UpdateDeferred("请打开网页等任务和短片合并结束，再运行③。")
         queue_path = previous.parent / "queue.json"
         if queue_path.is_file() and any(t["state"] != "failed" for t in json.loads(queue_path.read_text("utf8"))["items"]):
-            raise RuntimeError("工作台仍有待处理的任务，请完成或取消后重跑③。")
+            raise UpdateDeferred("工作台仍有待处理的任务，请完成或取消后重跑③。")
     stop(state.get("toybox"))
     STORAGE["organize"](root)
     if not reuse:
@@ -189,6 +230,9 @@ def status(state):
 def start(state, drive_enabled, save_keys, installed, weights, revision, public, force=False):
     try:
         serve(state, drive_enabled, save_keys, installed, weights, revision, public, force)
+    except UpdateDeferred as exc:
+        print("暂缓更新 ·", exc)
+        return
     except Exception:
         print("启动异常，自动诊断")
         status(state)
@@ -204,12 +248,12 @@ def start(state, drive_enabled, save_keys, installed, weights, revision, public,
 
 
 def serve(state, drive_enabled, save_keys, installed, weights, revision, public, force):
+    launch(state, drive_enabled, save_keys, installed, weights, revision)
     if not public:
         stop(state.get("tunnel"))
         stop(state.get("gate"))
         state.pop("url", None)
         state.pop("password", None)
-    launch(state, drive_enabled, save_keys, installed, weights, revision)
     if public:
         try:
             if mobile(state, force=force):
