@@ -95,6 +95,8 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
             if not path.is_file() or path.stat().st_size != meta[0]:
                 raise RuntimeError(f"请重跑②补齐 {key}")
     cfg["image"] = MOSS_GRAPH["settings"](APP / "guides", installed)
+    sft = COMFY / "models" / "diffusion_models" / MOSS_GRAPH["SFT"]
+    cfg["image"]["sft_ready"] = bool(installed and sft.is_file() and sft.stat().st_size == MOSS_GRAPH["SFT_META"][0])
     keyfile = (data if save_keys else LOCAL) / "secrets.json"
     # Keep a warm engine for UI-only reloads. Discover newly installed models after ②.
     signature = (str(output_root), (COMFY / "comfy_extras/nodes_moss_image.py").stat().st_mtime_ns if installed else 0,

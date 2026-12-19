@@ -345,6 +345,9 @@ def _install_lite(bundle, use_drive, rewriter, images):
             raise RuntimeError("ComfyUI 缺少 MOSS 编辑节点。请重跑①更新 ComfyUI，然后运行②③。")
         for key, (size, sha) in moss["WEIGHTS"].items():
             files[key] = ("Comfy-Org/MOSS-Image", key, moss["REVISION"], size, sha)
+        if globals().get("INSTALL_SFT", False):
+            key = "diffusion_models/" + moss["SFT"]
+            files[key] = ("Comfy-Org/MOSS-Image", key, moss["REVISION"], *moss["SFT_META"])
 
     files.update({k: v for k, v in VIDEO.items() if rewriter or "rewriter" not in k})
 

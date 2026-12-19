@@ -45,19 +45,28 @@ class Studio:
             self.s.image_refs(req, req["prompt"])
             from moss_graph import options
             req["advanced"] = options(req)
+            if req["advanced"]["base"] != "dirty" and not self.s.load_config()["image"].get("sft_ready"):
+                raise ValueError("请在新版②勾选 INSTALL_SFT 并运行②③")
+        pair = req["mode"] == "image" and req["advanced"]["base"] == "pair"
+        if pair and n != 1:
+            raise ValueError("同种子对照请将批次数量设为 1，每次生成两张")
         seed = req.get("seed")
         seed = random.randrange(2**48) if seed in (-1, None, "") else int(seed)
         if not 0 <= seed <= 2**53 - n:
             raise ValueError("种子超出范围")
         items = self.data["items"]
-        if len(items) + n > 128:
+        if len(items) + n + int(pair) > 128:
             raise ValueError("队列已满，请先清理失败任务")
         for i in range(n):
             value = random.randrange(2**48) if strategy == "random" else seed + (i if strategy == "increment" else 0)
-            items.append(dict(id=uuid.uuid4().hex, state="waiting", request=dict(req,seed=value)))
+            for base in (("dirty","sft") if pair else (None,)):
+                task = dict(req,seed=value)
+                if pair:
+                    task["advanced"] = dict(req["advanced"],base=base)
+                items.append(dict(id=uuid.uuid4().hex, state="waiting", request=task))
         self.data["receipts"] = (self.data["receipts"] + [key])[-512:]
         self.save()
-        return {"accepted": n}
+        return {"accepted": n + int(pair)}
 
     def action(self, action, b):
         s = self.s
@@ -104,6 +113,7 @@ class Studio:
     def snapshot(self):
         with self.cv:
             return {"notice": self.notice, "items": [dict(id=t["id"],state=t["state"],
+                base=(t["request"].get("advanced") or {}).get("base"),
                 prompt=t["request"]["prompt"][:60], seed=t["request"]["seed"], mode=t["request"]["mode"],
                 job=t.get("job"), error=t.get("error","")) for t in self.data["items"]]}
 

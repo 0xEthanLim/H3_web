@@ -1,9 +1,13 @@
 """Dirty-Moss for Lite. This module is also read by the model installer in ②."""
 import re
 import threading
+import hashlib
+from pathlib import Path
 
 
 UNET = "Dirty-Moss.safetensors"
+SFT = "moss_image_sft_int8_convrot.safetensors"
+SFT_META = (5413698958, "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f")
 CLIP = "qwen3.5_9b_int8_convrot.safetensors"
 VAE = "flux2-vae.safetensors"
 EDIT = "moss_image_edit_lora_rank_64_bf16.safetensors"
@@ -44,7 +48,38 @@ def options(req):
             and len(v["negative"]) <= 3000 and v["sampler"] in ("er_sde","euler","dpmpp_2m")
             and v["scheduler"] in ("normal","simple","karras")):
         raise ValueError("采样参数超出范围")
-    return dict(v, denoise=denoise)
+    base = a.get("base", "dirty") if edit else "dirty"
+    refine = float(a.get("refine", .15))
+    if base not in ("dirty", "sft", "pair") or not .05 <= refine <= .5:
+        raise ValueError("请检查编辑底模或高清重绘参数")
+    mask = a.get("mask") if edit else None
+    if mask:
+        if mask.get("id") != req["tray"][0]["id"] or req.get("aspect","auto") != "auto":
+            raise ValueError("局部重绘请使用原首图并选择自动比例")
+        lines = mask["lines"]
+        if not 1 <= len(lines) <= 256 or sum(len(line) for line in lines) > 16000:
+            raise ValueError("请涂抹要修改的区域，或缩减笔画")
+        for line in lines:
+            if len(line)<3 or len(line)%2==0 or not 1 <= line[0] <= 25 or not all(0<=x<=1 for x in line[1:]):
+                raise ValueError("蒙版笔画无效")
+    return dict(v, denoise=denoise, base=base, mask=mask, refine=refine)
+
+
+def mask_file(folder, lines, w, h):
+    from PIL import Image, ImageDraw
+    canvas = Image.new("L", (w,h))
+    draw = ImageDraw.Draw(canvas)
+    for line in lines:
+        radius = max(1, round(min(w,h)*line[0]/200))
+        points = [(round(x*(w-1)),round(y*(h-1))) for x,y in zip(line[1::2],line[2::2])]
+        draw.line(points, fill=255, width=2*radius, joint="curve")
+        for x,y in points:
+            draw.ellipse((x-radius,y-radius,x+radius,y+radius), fill=255)
+    digest = hashlib.sha256(f"{w}x{h}".encode()+canvas.tobytes()).hexdigest()
+    path = Path(folder) / f"lite_mask_{digest}.png"
+    if not path.exists():
+        canvas.save(path)
+    return path.name
 
 
 def image_graph(cfg, prompt, w, h, refs, seed):
@@ -63,6 +98,10 @@ def image_graph(cfg, prompt, w, h, refs, seed):
     sampler = dict(model=["im", 0], positive=["ienc", 0], negative=["ineg", 0], seed=seed)
     samples = ["isamp", 0]
     if refs:
+        if a.get("base") == "sft":
+            if not im.get("sft_ready"):
+                raise ValueError("请在新版②勾选 INSTALL_SFT 并运行②③")
+            g["iu"]["inputs"]["unet_name"] = SFT
         # Comfy-Org image_moss_image_edit uses zero-based autogrow sockets on BOTH branches.
         g["ilo"] = node("LoraLoaderModelOnly", model=["iu", 0], lora_name=im["edit_lora"], strength_model=a["strength"])
         g["im"] = node("SkipLayerGuidanceDiTSimple", model=["ilo", 0], double_layers="",
@@ -72,17 +111,24 @@ def image_graph(cfg, prompt, w, h, refs, seed):
             g[f"ir{i}"] = node("LoadImage", image=item["comfy_name"])
             g[f"isc{i}"] = node("ImageScaleToTotalPixels", image=[f"ir{i}", 0],
                                 upscale_method="lanczos", megapixels=1.0 if i == 0 else 0.5,
-                                resolution_steps=32)
+                                resolution_steps=16)
             inputs[f"images.image_{i}"] = [f"isc{i}", 0]
         prompt = re.sub(r"<image(\d+)>", r"Picture \1", prompt, flags=re.I)
         g["ienc"] = node("TextEncodeMOSSImageEdit", prompt=prompt, **inputs)
         g["ineg"] = node("TextEncodeMOSSImageEdit", prompt=a["negative"], **inputs)
         denoise = a.get("denoise", 1.0)
-        if denoise < 1:
+        if denoise < 1 or a.get("mask"):
             g["ibase"] = node("ImageScale", image=["ir0", 0], upscale_method="lanczos",
-                              width=w, height=h, crop="center")
+                              width=w, height=h, crop="disabled" if a.get("mask") else "center")
             g["ie"] = node("VAEEncode", pixels=["ibase", 0], vae=["iv", 0])
-        g["isamp"] = node("KSampler", **sampler, latent_image=["ie", 0], steps=im["edit_steps"],
+        if a.get("mask"):
+            name = mask_file(cfg["comfy_input_dir"], a["mask"]["lines"], w, h)
+            g["imask"] = node("LoadImageMask", image=name, channel="red")
+            g["inoisemask"] = node("SetLatentNoiseMask", samples=["ie",0], mask=["imask",0])
+            g["isave"]["inputs"]["images"] = ["iblend",0]
+            g["iblend"] = node("ImageCompositeMasked", destination=["ibase",0], source=["id",0],
+                               mask=["imask",0], x=0, y=0, resize_source=False)
+        g["isamp"] = node("KSampler", **sampler, latent_image=["inoisemask" if a.get("mask") else "ie", 0], steps=im["edit_steps"],
                           cfg=im["edit_cfg"], sampler_name=a["sampler"], scheduler=a["scheduler"], denoise=denoise)
     else:
         g["im"] = node("ModelSamplingAuraFlow", model=["iu", 0], shift=5.0)
@@ -100,7 +146,8 @@ def image_graph(cfg, prompt, w, h, refs, seed):
             g["iup"] = node("ImageScale", image=["ibase", 0], upscale_method="lanczos",
                             width=w, height=h, crop="disabled")
             g["ihi"] = node("VAEEncode", pixels=["iup", 0], vae=["iv", 0])
-            g["irefine"] = node("KSampler", **sampler, latent_image=["ihi", 0], steps=8, denoise=0.15)
+            g["irefine"] = node("KSampler", **dict(sampler,seed=(seed+1) % 2**53),
+                                latent_image=["ihi", 0], steps=8, denoise=a.get("refine",.15))
             samples = ["irefine", 0]
     g["id"] = node("VAEDecode", samples=samples, vae=["iv", 0])
     return g
@@ -167,7 +214,7 @@ def install(server):
 
     def queue_with_release(cfg, wf):
         nonlocal last
-        mode = "image" if "isamp" in wf and "isave" in wf else "h3"
+        mode = wf["iu"]["inputs"]["unet_name"] if "iu" in wf and "isave" in wf else "h3"
         with lock:
             if last and mode != last:
                 pending = server.comfy(cfg, "/queue")

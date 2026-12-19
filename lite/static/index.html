@@ -128,7 +128,7 @@
       <div class="opt" data-only="video image"><label>生成数量</label><select id="batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></div>
       <div class="opt" data-only="video image"><label>种子模式</label><select id="strategy"><option value="random">每次随机</option><option value="fixed">固定种子</option><option value="increment">逐次递增</option></select></div>
       <div class="opt wide" data-only="image">
-        <details id="advanced"><summary>高级采样设置 · Dirty-Moss</summary>
+        <details id="advanced"><summary>高级采样设置 · 底模对照 / 局部重绘 / 高清</summary>
           <div class="tune">
             <label>画质预设<select id="preset"><option value="normal">均衡</option><option value="quick">快速</option><option value="fine">高质量</option><option value="manual">自定义</option></select></label>
             <label>采样步数<input id="aSteps" type="number" min="1" max="80"></label>
@@ -141,7 +141,24 @@
               <option value="0.78">保留原图 · 换姿势</option>
               <option value="0.55">保留原图 · 微调</option>
             </select><small>保留模式以首图为底，比例不同时居中裁剪。全图都会参与重绘。</small></label>
-            <label id="hiresBox"><input id="hires" type="checkbox"> 高清二次重绘</label>
+            <label id="baseBox" class="wide" hidden>编辑底模<select id="editBase">
+              <option value="dirty">Dirty-Moss BF16</option>
+              <option value="sft">MOSS SFT INT8</option>
+              <option value="pair">同种子对照 · 两张（批次选 1）</option>
+            </select><small id="sftHint">对照需在新版②勾选 INSTALL_SFT，再运行②③。</small></label>
+            <div id="paintBox" class="wide" hidden>
+              <label><input type="checkbox" id="paintOn"> 局部重绘首图</label>
+              <div id="paintTools" hidden>
+                <p>比例选自动。涂色区域参与修改，其余区域保留缩放后的首图。</p>
+                <label>画笔大小<input type="range" min="1" max="25" value="8" id="brushSize"></label>
+                <button type="button" class="pill small" id="undoPaint">撤销一笔</button>
+                <button type="button" class="pill small" id="clearPaint">清空蒙版</button>
+                <canvas id="paintCanvas" aria-label="在参考图上涂抹重绘区域"></canvas>
+              </div>
+            </div>
+            <div id="hiresBox"><label><input id="hires" type="checkbox"> 高清二次重绘</label>
+              <label id="refineBox">二次强度 · 8 步<input id="refine" type="number" min="0.05" max="0.5" step="0.01" value="0.15"></label>
+            </div>
             <label class="wide">负面提示词<textarea rows="3" id="negative" maxlength="3000"></textarea></label>
           </div><button class="pill small" id="defaults">恢复模型默认参数</button>
         </details>

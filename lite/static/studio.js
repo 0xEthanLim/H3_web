@@ -7,11 +7,79 @@ const Studio = (() => {
   const key = "h3-lite-draft-v1";
   const media = (j,k) => "api/jobs/media?id="+encodeURIComponent(j.id)+"&kind="+(k || (j.image?"image":j.full_video?"full_video":"video"));
   let ready=false, last="", lastCloud="", changed=0, writing=false, tuned="", queue=[], misses=0, current=null, browsing=[], shown=[], selected=new Set(), lastGrid="";
+  let paintId=null, strokes=[], activePen=null;
+  function drawMask() {
+    const c=el("paintCanvas"), ctx=c.getContext("2d");
+    ctx.clearRect(0,0,c.width,c.height);
+    ctx.lineCap=ctx.lineJoin="round";
+    ctx.strokeStyle=ctx.fillStyle="#ff3875";
+    for(const line of strokes) {
+      ctx.lineWidth=Math.min(c.width,c.height)*line[0]/100;
+      ctx.beginPath();
+      ctx.arc(line[1]*c.width,line[2]*c.height,ctx.lineWidth/2,0,2*Math.PI);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(line[1]*c.width,line[2]*c.height);
+      for(let i=3;i<line.length;i+=2)ctx.lineTo(line[i]*c.width,line[i+1]*c.height);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation="destination-in";
+    ctx.fillStyle="rgba(0,0,0,.52)";
+    ctx.fillRect(0,0,c.width,c.height);
+    ctx.globalCompositeOperation="source-over";
+  }
+  function paintSetup(item, mask) {
+    paintId=item?.id??null;
+    activePen=null;
+    strokes=mask && mask.id===paintId?structuredClone(mask.lines):[];
+    el("paintOn").checked=!!strokes.length;
+    el("paintTools").hidden=!strokes.length;
+    el("paintBox").hidden=!item;
+    if(!item)return;
+    const c=el("paintCanvas"), scale=1024/Math.max(item.width,item.height);
+    c.width=Math.max(1,Math.round(item.width*scale));
+    c.height=Math.max(1,Math.round(item.height*scale));
+    c.style.backgroundImage='url("library/'+encodeURIComponent(item.file)+'")';
+    drawMask();
+  }
+  function paintBind() {
+    const c=el("paintCanvas");
+    el("paintOn").onchange=()=>{el("paintTools").hidden=!el("paintOn").checked;};
+    el("undoPaint").onclick=()=>{strokes.pop();drawMask();};
+    el("clearPaint").onclick=()=>{strokes=[];drawMask();};
+    const point=e=>{
+      const r=c.getBoundingClientRect(), norm=x=>Math.round(Math.min(1,Math.max(0,x))*10000)/10000;
+      return [norm((e.clientX-r.left)/r.width),norm((e.clientY-r.top)/r.height)];
+    };
+    c.onpointerdown=e=>{
+      if(activePen!==null || e.button!==0)return;
+      if(strokes.length>=256 || strokes.reduce((s,l)=>s+l.length,0)>15997)return toast("笔画已满，请撤销或清空",true);
+      c.setPointerCapture(e.pointerId);activePen=e.pointerId;
+      strokes.push([+val("brushSize"),...point(e)]);drawMask();
+    };
+    c.onpointermove=e=>{
+      if(e.pointerId!==activePen || !strokes.length)return;
+      if(strokes.reduce((s,l)=>s+l.length,0)>15998){activePen=null;return toast("笔画已满",true);}
+      const line=strokes.at(-1), [x,y]=point(e);
+      if(Math.hypot(x-line.at(-2),y-line.at(-1))<.002)return;
+      line.push(x,y);drawMask();
+    };
+    c.onlostpointercapture=c.onpointercancel=c.onpointerup=e=>{if(e.pointerId===activePen)activePen=null;};
+  }
   function tune(reset=false, a=null) {
     const edit=state.tray.some(t=>assetById(t.id)?.kind==="image");
+    const first=assetById(state.tray[0]?.id);
+    const item=first?.kind==="image"?first:null;
+    if(reset || (item?.id??null)!==paintId)paintSetup(item,a?.mask);
+    const available=!!state.config?.config?.image?.sft_ready;
+    el("baseBox").hidden=!edit;
+    el("sftHint").hidden=available;
+    for(const o of el("editBase").options)o.disabled=o.value!=="dirty"&&!available;
     const tag=String(edit);
     if (!reset && tuned===tag) return;
     tuned=tag;
+    el("editBase").value=a?.base??"dirty";
+    el("refine").value=a?.refine??.15;
     el("strengthBox").hidden=!edit;
     el("denoiseBox").hidden=!edit;
     el("denoise").value=String(a?.denoise ?? 1);
@@ -24,9 +92,11 @@ const Studio = (() => {
     el("scheduler").value=a?.scheduler ?? (edit?"normal":"simple");
     el("negative").value=a?.negative ?? "worst quality, bad anatomy, watermark, jpeg artifact, extra fingers, bad hands, fused limbs";
     el("hires").checked=a?.hires ?? (preset==="fine" || (preset!=="quick" && state.imageSize!=="1K"));
+    el("refineBox").hidden=!el("hires").checked;
   }
   function advanced() {
-    return {steps:+val("aSteps"),cfg:+val("aCfg"),strength:+val("strength"),negative:val("negative"),
+    return {base:val("editBase"),refine:+val("refine"),mask:paintId&&el("paintOn").checked?{id:paintId,lines:strokes}:null,
+      steps:+val("aSteps"),cfg:+val("aCfg"),strength:+val("strength"),negative:val("negative"),
       denoise:+val("denoise"),sampler:val("sampler"),scheduler:val("scheduler"),hires:el("hires").checked};
   }
   function pane(name) {
@@ -104,7 +174,7 @@ const Studio = (() => {
     try{sessionStorage.setItem("h3-pending",JSON.stringify({raw,key:payload.key}));}catch{}
     const result=await call("submit",payload);
     try{sessionStorage.removeItem("h3-pending");}catch{}
-    toast(result.duplicate?"任务已在队列中，无需重复提交":"已加入队列 · "+payload.count+" 个任务");
+    toast(result.duplicate?"任务已在队列中，无需重复提交":"已加入队列 · "+result.accepted+" 个任务");
     pane("results");
   }
   async function retry(job){
@@ -132,12 +202,12 @@ const Studio = (() => {
     el("queuePanel").hidden=!queue.length&&!data.notice;
     el("queueTitle").textContent=data.notice || "生成队列 · "+n+" 项进行中或等待中";
     const button=(k,label)=>'<button class="pill small" data-q="'+k+'">'+label+'</button>';
-    const html=queue.map(t=>'<div data-queue="'+t.id+'"><b>'+({waiting:"等待",running:"生成中",starting:"提交中",failed:"失败"})[t.state]+' · '+(t.mode==="image"?"图片":"视频")+'</b> '+esc(t.prompt)+'<small> #'+esc(t.seed)+'</small>'+
+    const html=queue.map(t=>'<div data-queue="'+t.id+'"><b>'+({waiting:"等待",running:"生成中",starting:"提交中",failed:"失败"})[t.state]+' · '+(t.mode==="image"?(t.base==="sft"?"MOSS SFT":"Dirty-Moss"):"视频")+'</b> '+esc(t.prompt)+'<small> #'+esc(t.seed)+'</small>'+
       (t.error?'<div class="error">'+esc(t.error)+'</div>':'')+
       (t.state==="waiting"?button("up","上移")+button("down","下移")+button("cancel","取消"):t.state==="failed"?button("retry","重试")+button("cancel","移除"):"")+'</div>').join("");
     if(el("queueList").innerHTML!==html) el("queueList").innerHTML=html;
   }
-  const model=j=>j.image?({moss:"Dirty-Moss",qwen:"Noct-Q",ph3:"P-H3"}[j.engine]||"旧版图片"):"H3";
+  const model=j=>j.image?(j.advanced?.base==="sft"?"MOSS SFT":({moss:"Dirty-Moss",qwen:"Noct-Q",ph3:"P-H3"}[j.engine]||"旧版图片")):"H3";
   const day=j=>{const d=new Date(j.created*1000);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10);};
   const works=()=>state.jobs.filter(j=>j.status==="done"&&(j.image||j.video||j.full_video));
   function gallery(){
@@ -204,7 +274,8 @@ const Studio = (() => {
     el("comparison").hidden=true;el("similar").textContent="";show("after");
     el("stage").innerHTML=j.image?'<img class="after" alt="成品" src="'+url+'">':'<video playsinline controls src="'+url+'&preview=1"></video>';
     const a=j.advanced;
-    el("workInfo").textContent=[model(j),day(j),j.width+" × "+j.height,"种子 "+j.seed,(j.refs?.length||0)+" 张参考",
+    const extra=a?.mask?" · 局部重绘":a?.hires?" · 二次强度 "+(a.refine??.15):"";
+    el("workInfo").textContent=[model(j)+extra,day(j),j.width+" × "+j.height,"种子 "+j.seed,(j.refs?.length||0)+" 张参考",
       j.steps+" 步",a?("CFG "+a.cfg+" · "+a.sampler+" / "+a.scheduler+(j.refs?.length?" · 编辑 LoRA "+a.strength+" · 重绘 "+(a.denoise??1):a.hires?" · 高清重绘":"")):"",
       j.finished?"任务用时 "+Math.max(0,Math.round(j.finished-j.created))+" 秒":""].filter(Boolean).join("  ·  ")+"\n"+(j.final_prompt||j.prompt)+(a?.negative?"\n负面提示词："+a.negative:"");
     el("workActions").innerHTML='<button class="pill yellow" data-op="star">'+(j.favorite?"取消收藏":"收藏")+'</button><button class="pill" data-op="reuse">复用设置</button><a class="pill" href="'+url+'&download=1" download>下载原件</a>'+
@@ -239,6 +310,8 @@ const Studio = (() => {
     toast("已放入"+(op==="edit"?"参考栏":"首帧")+"，填写提示词即可生成");
   }
   function bind(){
+    paintBind();
+    el("hires").onchange=()=>{el("refineBox").hidden=!el("hires").checked;};
     pane("compose");
     el("dock").onclick=e=>{const b=e.target.closest("button");if(b)pane(b.dataset.pane);};
     el("openWorks").onclick=gallery;
@@ -254,10 +327,10 @@ const Studio = (() => {
       el("writer").addEventListener("focusin",resize);
     }
     el("largeText").oninput=()=>{el("prompt").value=val("largeText");renderHighlight();markStale();};
-    el("preset").onchange=()=>tune(true);
+    el("preset").onchange=()=>tune(true,{mask:advanced().mask,base:val("editBase")});
     el("defaults").onclick=()=>{el("preset").value="normal";tune(true);};
     el("advanced").oninput=e=>{if(e.target.id!=="preset")el("preset").value="manual";};
-    el("imgSizeSeg").addEventListener("click",()=>{if(val("preset")==="normal")el("hires").checked=state.imageSize!=="1K";});
+    el("imgSizeSeg").addEventListener("click",()=>{if(val("preset")==="normal")el("hires").checked=state.imageSize!=="1K";el("refineBox").hidden=!el("hires").checked;});
     el("seed").oninput=()=>{el("strategy").value=val("seed")===""?"random":"fixed";};
     el("queueList").onclick=guard(async e=>{if(!e.target.dataset.q)return;await call(e.target.dataset.q,{id:e.target.closest("[data-queue]").dataset.queue});await loadJobs();});
     el("recover").onclick=guard(async()=>{const d=await call("draft");if(confirm("用服务端最近保存的草稿替换当前输入？"))await restore(d);});
