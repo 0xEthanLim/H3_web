@@ -32,6 +32,9 @@ def node(kind, **inputs):
 def options(req):
     edit = bool(req.get("tray"))
     a = req.get("advanced") or {}
+    denoise = float(a.get("denoise", 1)) if edit else 1.0
+    if denoise not in (0.55, 0.78, 1.0):
+        raise ValueError("请选择有效的重绘幅度")
     v = dict(steps=int(a.get("steps",30 if edit else 25)), cfg=float(a.get("cfg",4 if edit else 2)),
              strength=float(a.get("strength",1)), negative=str(a.get("negative",NEGATIVE)),
              sampler=a.get("sampler","euler" if edit else "er_sde"),
@@ -41,7 +44,7 @@ def options(req):
             and len(v["negative"]) <= 3000 and v["sampler"] in ("er_sde","euler","dpmpp_2m")
             and v["scheduler"] in ("normal","simple","karras")):
         raise ValueError("采样参数超出范围")
-    return v
+    return dict(v, denoise=denoise)
 
 
 def image_graph(cfg, prompt, w, h, refs, seed):
@@ -74,8 +77,13 @@ def image_graph(cfg, prompt, w, h, refs, seed):
         prompt = re.sub(r"<image(\d+)>", r"Picture \1", prompt, flags=re.I)
         g["ienc"] = node("TextEncodeMOSSImageEdit", prompt=prompt, **inputs)
         g["ineg"] = node("TextEncodeMOSSImageEdit", prompt=a["negative"], **inputs)
+        denoise = a.get("denoise", 1.0)
+        if denoise < 1:
+            g["ibase"] = node("ImageScale", image=["ir0", 0], upscale_method="lanczos",
+                              width=w, height=h, crop="center")
+            g["ie"] = node("VAEEncode", pixels=["ibase", 0], vae=["iv", 0])
         g["isamp"] = node("KSampler", **sampler, latent_image=["ie", 0], steps=im["edit_steps"],
-                          cfg=im["edit_cfg"], sampler_name=a["sampler"], scheduler=a["scheduler"], denoise=1.0)
+                          cfg=im["edit_cfg"], sampler_name=a["sampler"], scheduler=a["scheduler"], denoise=denoise)
     else:
         g["im"] = node("ModelSamplingAuraFlow", model=["iu", 0], shift=5.0)
         g["ienc"] = node("CLIPTextEncode", clip=["il", 0], text=prompt)

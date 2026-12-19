@@ -136,6 +136,11 @@
             <label>采样器<select id="sampler"><option>euler</option><option>er_sde</option><option>dpmpp_2m</option></select></label>
             <label>调度器<select id="scheduler"><option>normal</option><option>simple</option><option>karras</option></select></label>
             <label id="strengthBox">编辑 LoRA 权重<input id="strength" type="number" min="0.1" max="2" step="0.05"></label>
+            <label id="denoiseBox" hidden>重绘幅度<select id="denoise">
+              <option value="1">自由编辑（默认）</option>
+              <option value="0.78">保留原图 · 换姿势</option>
+              <option value="0.55">保留原图 · 微调</option>
+            </select><small>保留模式以首图为底，比例不同时居中裁剪。全图都会参与重绘。</small></label>
             <label id="hiresBox"><input id="hires" type="checkbox"> 高清二次重绘</label>
             <label class="wide">负面提示词<textarea rows="3" id="negative" maxlength="3000"></textarea></label>
           </div><button class="pill small" id="defaults">恢复模型默认参数</button>

@@ -13,6 +13,8 @@ const Studio = (() => {
     if (!reset && tuned===tag) return;
     tuned=tag;
     el("strengthBox").hidden=!edit;
+    el("denoiseBox").hidden=!edit;
+    el("denoise").value=String(a?.denoise ?? 1);
     el("hiresBox").hidden=edit;
     const preset=val("preset");
     el("aSteps").value=a?.steps ?? (preset==="quick"?16:preset==="fine"?40:edit?30:25);
@@ -25,7 +27,7 @@ const Studio = (() => {
   }
   function advanced() {
     return {steps:+val("aSteps"),cfg:+val("aCfg"),strength:+val("strength"),negative:val("negative"),
-      sampler:val("sampler"),scheduler:val("scheduler"),hires:el("hires").checked};
+      denoise:+val("denoise"),sampler:val("sampler"),scheduler:val("scheduler"),hires:el("hires").checked};
   }
   function pane(name) {
     if(name==="works") return gallery();
@@ -203,7 +205,7 @@ const Studio = (() => {
     el("stage").innerHTML=j.image?'<img class="after" alt="成品" src="'+url+'">':'<video playsinline controls src="'+url+'&preview=1"></video>';
     const a=j.advanced;
     el("workInfo").textContent=[model(j),day(j),j.width+" × "+j.height,"种子 "+j.seed,(j.refs?.length||0)+" 张参考",
-      j.steps+" 步",a?("CFG "+a.cfg+" · "+a.sampler+" / "+a.scheduler+(j.refs?.length?" · 编辑 LoRA "+a.strength:a.hires?" · 高清重绘":"")):"",
+      j.steps+" 步",a?("CFG "+a.cfg+" · "+a.sampler+" / "+a.scheduler+(j.refs?.length?" · 编辑 LoRA "+a.strength+" · 重绘 "+(a.denoise??1):a.hires?" · 高清重绘":"")):"",
       j.finished?"任务用时 "+Math.max(0,Math.round(j.finished-j.created))+" 秒":""].filter(Boolean).join("  ·  ")+"\n"+(j.final_prompt||j.prompt)+(a?.negative?"\n负面提示词："+a.negative:"");
     el("workActions").innerHTML='<button class="pill yellow" data-op="star">'+(j.favorite?"取消收藏":"收藏")+'</button><button class="pill" data-op="reuse">复用设置</button><a class="pill" href="'+url+'&download=1" download>下载原件</a>'+
       (j.image?'<button class="pill" data-op="edit">继续编辑</button><button class="pill" data-op="video">转视频</button>':'');
