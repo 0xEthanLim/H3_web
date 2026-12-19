@@ -6,7 +6,12 @@ import shutil
 import time
 import requests
 from huggingface_hub import hf_hub_download
-from tqdm.auto import tqdm
+import inspect
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from collections import deque
+from tqdm import tqdm
+from IPython.display import display, Markdown, clear_output
 
 
 # Keep video weights independent of the optional MOSS graph.
@@ -76,39 +81,242 @@ def _civitai_key():
     raise RuntimeError(problem + " 然后重跑②。已有原版底模也可放在 MyDrive/H3_models/Dirty-Moss.safetensors 并勾选 USE_DRIVE_CACHE。")
 
 
-def _dirty_download(url, path, size):
-    # Use a separate request for the storage provider. Never forward the Civitai key.
-    offset = path.stat().st_size if path.is_file() else 0
-    if offset == size:
+def _hf_key():
+    key = os.environ.get("HF_TOKEN", "").strip()
+    if not key:
+        try:
+            from google.colab import userdata
+            key = (userdata.get("HF_TOKEN") or "").strip()
+        except Exception:
+            pass
+    return key or None
+
+
+def _length(p):
+    return p.stat().st_size if p is not None and p.is_file() else 0
+
+
+def _dirty_download(url, path, size, token, report, serial):
+    # Leave contiguous bytes in .part, and the second range in its own resumable file.
+    half = size // 2
+    tail = path.with_suffix(".part.tail")
+    if _length(path) == size:
+        tail.unlink(missing_ok=True)
         return
-    if offset > size:
-        offset = 0
-    try:
-        headers = {"Authorization": "Bearer " + _civitai_key(), "User-Agent": "Mozilla/5.0"}
-        if offset:
-            headers["Range"] = f"bytes={offset}-"
-        response = requests.get(url, headers=headers, stream=True, allow_redirects=False, timeout=(20, 120))
-        if response.is_redirect:
-            direct = response.headers.get("Location", "")
-            response.close()
+    if _length(path) > size:
+        path.unlink()
+    auth = {"Authorization": "Bearer " + token, "User-Agent": "Mozilla/5.0"}
+    with requests.get(url, headers=auth, stream=True, allow_redirects=False, timeout=(20,120)) as r:
+        if r.is_redirect:
+            direct = r.headers["Location"]
             if not direct.startswith("https://") or "/login" in direct:
-                raise RuntimeError("Civitai 需要登录，请检查 CIVITAI_TOKEN 授权后重跑②。")
-            response = requests.get(direct, stream=True, headers={"Range": f"bytes={offset}-"} if offset else {},
-                                    timeout=(20, 120))
-        with response as r:
-            if r.status_code not in (200, 206) or "text/html" in r.headers.get("Content-Type", ""):
-                raise RuntimeError(f"Civitai 未返回模型（HTTP {r.status_code}），请核对下载权限和 CIVITAI_TOKEN。")
-            if r.status_code == 200:
+                raise RuntimeError("请检查 CIVITAI_TOKEN 登录授权。")
+        else:
+            r.raise_for_status()
+            direct = url
+
+    def fetch(lo, hi, dest, split):
+        offset = lo + _length(dest)
+        if offset >= hi:
+            return True
+        headers = {"Range": f"bytes={offset}-{hi-1}", "Accept-Encoding":"identity"}
+        if direct == url:
+            headers.update(auth)
+        with requests.get(direct, headers=headers, stream=True, timeout=(20,120), allow_redirects=False) as r:
+            if split and r.status_code in (200,416):
+                return False
+            r.raise_for_status()
+            if "text/html" in r.headers.get("Content-Type",""):
+                raise RuntimeError("Civitai 返回登录页，请检查 CIVITAI_TOKEN。")
+            if r.status_code == 206:
+                if r.headers.get("Content-Range") != f"bytes {offset}-{hi-1}/{size}":
+                    if split:
+                        return False
+                    raise RuntimeError("Dirty-Moss 续传范围异常")
+            elif r.status_code == 200 and not split:
                 offset = 0
-            elif not r.headers.get("Content-Range", "").startswith(f"bytes {offset}-"):
-                raise RuntimeError("Dirty-Moss 续传位置不符，请重跑②。")
-            with path.open("ab" if offset else "wb") as f, tqdm(total=size, initial=offset, unit="B",
-                    unit_scale=True, unit_divisor=1024, desc="Dirty-Moss") as bar:
-                for chunk in r.iter_content(4 << 20):
-                    f.write(chunk)
-                    bar.update(len(chunk))
-    except requests.RequestException:
-        raise RuntimeError("Dirty-Moss 下载中断，重跑②可续传。") from None
+            else:
+                raise RuntimeError("Civitai 未返回有效文件")
+            with dest.open("ab" if offset > lo else "wb") as out:
+                for block in r.iter_content(4 << 20):
+                    if offset + len(block) > hi:
+                        raise RuntimeError("下载长度超过模型清单")
+                    out.write(block)
+                    offset += len(block)
+                    report(_length(path) + (_length(tail) if split else 0))
+            if offset != hi:
+                raise requests.ConnectionError("incomplete")
+        return True
+
+    if _length(path) <= half and not serial:
+        if _length(tail) > size-half:
+            tail.unlink()
+        with ThreadPoolExecutor(2) as pool:
+            parts = [pool.submit(fetch,0,half,path,True),pool.submit(fetch,half,size,tail,True)]
+            ok = [f.result() for f in parts]
+        if all(ok):
+            with path.open("ab") as out, tail.open("rb") as src:
+                shutil.copyfileobj(src,out,4 << 20)
+            tail.unlink()
+            return
+    tail.unlink(missing_ok=True)
+    fetch(0,size,path,False)
+
+
+def _run_downloads(files, models, cache, moss, hf_key):
+    todo, done, progress, stages = [], [], {}, {}
+    civ = None
+    required = 0
+    for key, info in files.items():
+        target = models / key
+        size = info[3]
+        target.parent.mkdir(parents=True,exist_ok=True)
+        cached = cache / target.name if cache else None
+        tmp = target.with_suffix(".safetensors.part")
+        dirty = target.name == moss["UNET"]
+        if _length(target) == size and (not cache or _length(cached)==size):
+            done.append(key)
+            continue
+        if dirty and not cache:
+            mounted = Path("/content/drive/MyDrive/H3_models") / target.name
+            if _length(mounted)==size:
+                cached = mounted
+        if _length(target)!=size:
+            required += max(0,size-min(size,_length(tmp)))
+            if dirty and _length(tmp)!=size and _length(cached)!=size:
+                civ = _civitai_key()
+        todo.append((key,info,target,tmp,cached,dirty))
+        progress[key] = 0
+    free = shutil.disk_usage(models).free
+    total = sum(files[x[0]][3] for x in todo)
+    print(f"已复用 {len(done)}/{len(files)} 项 · 待处理 {total/2**30:.2f} GiB · 磁盘可用 {free/2**30:.2f} GiB")
+    if free < required:
+        raise RuntimeError("剩余空间不足，请释放空间后重跑②。")
+    if not todo:
+        return
+    todo.sort(key=lambda x:(not x[-1],-x[1][3]))
+    panel = display(Markdown("准备下载…"),display_id=True)
+    start = time.monotonic()
+    history = deque([(start,0)],maxlen=12)
+    throttle = threading.Event()
+    stop = threading.Event()
+    cooldown = [0.]
+    def download(item):
+        key,(repo,remote,rev,size,sha),target,tmp,cached,dirty = item
+        def report(n):
+            progress[key] = min(n,size)
+        class Meter(tqdm):
+            def __init__(self,*args,**kw):
+                kw.pop("name",None)
+                kw.update(disable=False,leave=False,mininterval=3600)
+                super().__init__(*args,**kw)
+            def display(self,*args,**kw):
+                pass
+            def update(self,n=1):
+                self.n += n
+                report(self.n)
+            def update_transfer(self,*args,**kw):
+                pass
+        if _length(target)==size or _length(tmp)==size:
+            report(size)
+            return item
+        if _length(cached)==size:
+            stages[key]="读取云盘"
+            with cached.open("rb") as src,tmp.open("wb") as out:
+                while block:=src.read(4<<20):
+                    out.write(block)
+                    report(out.tell())
+            return item
+        for attempt in range(5):
+            if stop.wait(max(0,cooldown[0]-time.monotonic())):
+                raise RuntimeError("下载已停止")
+            stages[key]="下载" if not attempt else f"续传 {attempt}"
+            try:
+                if dirty:
+                    _dirty_download(moss["DIRTY_URL"],tmp,size,civ,report,throttle.is_set() or attempt>=3)
+                else:
+                    opts = {"tqdm_class":Meter} if "tqdm_class" in inspect.signature(hf_hub_download).parameters else {}
+                    got=Path(hf_hub_download(repo_id=repo,filename=remote,revision=rev,
+                             local_dir="/content/hf",token=hf_key,**opts))
+                    got.replace(tmp)
+                report(size)
+                return item
+            except Exception as exc:
+                resp=getattr(exc,"response",None)
+                code=getattr(resp,"status_code",0)
+                limited=code==429 or "429" in str(exc) or "too many requests" in str(exc).lower()
+                if attempt==4 or code in (401,404) or (code==403 and not dirty):
+                    raise RuntimeError(f"{target.name} 下载失败（{code or type(exc).__name__}），请检查权限或重跑②续传。") from None
+                delay=2**(attempt+1)
+                if limited:
+                    throttle.set()
+                    retry=getattr(resp,"headers",{}).get("Retry-After","")
+                    delay=max(delay,int(retry) if retry.isdigit() else 15)
+                    cooldown[0]=max(cooldown[0],time.monotonic()+delay)
+                stages[key]=f"等待 {delay}s 后重试"
+                if stop.wait(delay):
+                    raise RuntimeError("下载已停止") from None
+
+    def verify(item):
+        key,(_,_,_,size,sha),target,tmp,cached,_=item
+        if _length(target)!=size:
+            stages[key]="校验 SHA-256"
+            if _length(tmp)!=size:
+                raise RuntimeError(f"{target.name} 文件不完整，请重跑②。")
+            with tmp.open("rb") as fp:
+                digest=hashlib.file_digest(fp,"sha256").hexdigest()
+            if digest!=sha:
+                tmp.unlink()
+                raise RuntimeError(f"{target.name} 校验失败，请检查云盘同名缓存后重跑②。")
+            tmp.replace(target)
+        if cache and _length(cached)!=size:
+            stages[key]="写入云盘"
+            partial=cached.with_suffix(".safetensors.part")
+            shutil.copyfile(target,partial)
+            partial.replace(cached)
+        stages[key]="完成"
+        done.append(key)
+
+    def draw():
+        now=time.monotonic()
+        n=sum(progress.values())
+        if now-history[-1][0]>=0.8:
+            history.append((now,n))
+        rate=max(0,n-history[0][1])/max(.1,now-history[0][0])
+        eta=f"{(total-n)/rate:.0f} 秒" if rate and total>n else "收尾中" if total==n else "计算中"
+        lines=[f"**权重处理 {100*n/total:.1f}%** · {n/2**30:.2f}/{total/2**30:.2f} GiB · 已就绪 {len(done)}/{len(files)}",
+               f"近段处理速度 {rate/1e6:.1f} MB/s · 传输剩余 {eta} · 已用 {now-start:.0f} 秒"]
+        if throttle.is_set():
+            lines.append("检测到限流，后续按单文件处理")
+        for key,stage in list(stages.items()):
+            if stage not in ("完成","待校验"):
+                lines.append(f"{stage} · {100*progress[key]/files[key][3]:.0f}% · `{Path(key).stem[:42]}`")
+        content = Markdown(("  "+chr(10)).join(lines))
+        if hasattr(panel, "update"):
+            panel.update(content)
+        else:
+            clear_output(wait=True)
+            display(content)
+
+    with ThreadPoolExecutor(3) as net, ThreadPoolExecutor(1) as checks:
+        active, verifying=set(),set()
+        try:
+            while todo or active or verifying:
+                while todo and len(active)<(1 if throttle.is_set() else 3):
+                    active.add(net.submit(download,todo.pop(0)))
+                finished,_=wait(active|verifying,timeout=1,return_when=FIRST_COMPLETED)
+                for f in finished:
+                    item=f.result()
+                    if f in active:
+                        active.remove(f)
+                        stages[item[0]]="待校验"
+                        verifying.add(checks.submit(verify,item))
+                    else:
+                        verifying.remove(f)
+                draw()
+        finally:
+            stop.set()
+    print(f"权重处理完成 · 平均 {total/1e6/max(.01,time.monotonic()-start):.1f} MB/s（含缓存、校验）")
 
 
 def _install_lite(bundle, use_drive, rewriter, images):
@@ -136,59 +344,15 @@ def _install_lite(bundle, use_drive, rewriter, images):
 
     files.update({k: v for k, v in VIDEO.items() if rewriter or "rewriter" not in k})
 
-    def sized(path, size):
-        return path is not None and path.is_file() and path.stat().st_size == size
-
-    models = comfy / "models"
-    required = sum(info[3] for key, info in files.items() if not sized(models / key, info[3]))
-    dirty = models / "diffusion_models" / moss["UNET"]
-    partial = dirty.with_suffix(".safetensors.part")
-    dirty_size = moss["WEIGHTS"]["diffusion_models/" + moss["UNET"]][0]
-    if images and not sized(dirty, dirty_size) and partial.is_file() and partial.stat().st_size <= dirty_size:
-        required -= partial.stat().st_size
-    free = shutil.disk_usage("/content").free
-    print(f"缺少 {required/2**30:.2f} GiB 权重，可用 {free/2**30:.2f} GiB。已存在的权重保留。")
-    if free < required:
-        raise RuntimeError("磁盘不足，请释放空间后重跑②。只用视频可取消 INSTALL_IMAGE。")
-    for key, (repo, remote, rev, size, sha) in files.items():
-        target = models / key
-        cached = cache / target.name if cache else None
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not sized(target, size):
-            tmp = target.with_suffix(".safetensors.part")
-            if target.name == moss["UNET"] and not cached:
-                mounted = Path("/content/drive/MyDrive/H3_models") / target.name
-                if sized(mounted, size):
-                    cached = mounted
-            if sized(cached, size):
-                print("从云盘复制", target.name)
-                shutil.copyfile(cached, tmp)
-            elif target.name == moss["UNET"]:
-                _dirty_download(moss["DIRTY_URL"], tmp, size)
-            else:
-                got = Path(hf_hub_download(repo_id=repo, filename=remote, revision=rev, local_dir="/content/hf"))
-                got.replace(tmp)
-            if not sized(tmp, size):
-                raise RuntimeError(f"{target.name} 大小不符，重跑②继续下载。")
-            print("校验", target.name)
-            with tmp.open("rb") as fp:
-                digest = hashlib.file_digest(fp, "sha256").hexdigest()
-            if digest != sha:
-                tmp.unlink()
-                raise RuntimeError(f"{target.name} SHA-256 不符，请检查云盘同名缓存文件，移走损坏的缓存后重跑②。")
-            tmp.replace(target)
-        if cached and not sized(cached, size):
-            print("写入云盘缓存", target.name)
-            partial = cached.with_suffix(".safetensors.part")
-            shutil.copyfile(target, partial)
-            partial.replace(cached)
-        print("✓", target.name)
+    hf_key = _hf_key()
+    print("Hugging Face ·", "已读取 HF_TOKEN" if hf_key else "匿名访问")
+    _run_downloads(files, comfy/"models", cache, moss, hf_key)
 
     guides = app / "guides"
     guides.mkdir(exist_ok=True)
     for guide in ("VIDEO_PROMPT_WRITING_GUIDE_ref_en.md", "VIDEO_PROMPT_WRITING_GUIDE_base_en.md"):
         if not (guides / guide).is_file():
-            got = hf_hub_download(repo_id="MiniMaxAI/MiniMax-H3", filename="docs/" + guide, local_dir="/content/hf")
+            got = hf_hub_download(repo_id="MiniMaxAI/MiniMax-H3", filename="docs/" + guide, token=hf_key, local_dir="/content/hf")
             shutil.copyfile(got, guides / guide)
     if images:
         (guides / "moss_t2i.txt").write_text("用简体中文描述主体、构图、环境、光线和风格，保留指定文字。", encoding="utf-8")
