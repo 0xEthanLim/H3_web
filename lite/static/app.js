@@ -25,7 +25,7 @@ const PICTURE_TRAY = new Set(["image", "agent"]);
 const state = {
   library: [], folders: [], folder: null, tray: [], libKind: "all", mode: "ref", first: null, last: null,
   aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1K", top: "video", videoMode: "ref",
-  config: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
+  config: null, rewriteSig: null, busy: false, jobs: [],
   modelsCache: null, modelsAt: 0, composing: false,
 };
 
@@ -538,145 +538,21 @@ async function doGenerate(single = false) {
 }
 
 // ------------------------------------------------------------ jobs
-const STATUS = { queued: "排队中", running: "生成中", joining: "接回原片", done: "完成", error: "失败", interrupted: "已中断" };
-const STAGE = {
-  queued: "排队等 ComfyUI 有空…", prepare: "准备素材、加载模型", draw: "一笔一笔画出来", low: "先画出低分辨率的动作与构图",
-  high: "长出高分辨率的细节", decode: "解码画面与声音、存盘", join: "把新片段接回原片",
-};
-const INTENSITY = { off: "文戏", low: "动作·低", mid: "动作·中", high: "动作·高" };
-
 function viewUrl(v) { return `api/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder || "")}&type=${v.type || "output"}`; }
-
-const jobMediaUrl = (id, kind) => `api/jobs/media?id=${encodeURIComponent(id)}&amp;kind=${kind}`;
-const hasJobMedia = (job, kind) => job.status === "done" && Boolean(job[kind]);
-
-function selectedVideo(j) {
-  return j.full_video && !(state.videoTab[j.id] === "part" && j.video) ? "full_video" : "video";
-}
-
-function jobMedia(j) {
-  const cheer = '<img class="cheer" src="static/img/cheer.png" alt="" hidden>';
-  if (hasJobMedia(j, "image")) {
-    const url = jobMediaUrl(j.id, "image");
-    return `<div class="media">${cheer}<a href="${url}" target="_blank" rel="noopener"><img class="result" src="${url}&amp;preview=1" loading="lazy" decoding="async" alt="生成的图片"></a></div>`;
-  }
-  const tabs = [];
-  if (hasJobMedia(j, "full_video")) tabs.push(["full", "完整版", jobMediaUrl(j.id, "full_video")]);
-  if (hasJobMedia(j, "video")) tabs.push(["part", j.full_video ? "只看新片段" : "视频", jobMediaUrl(j.id, "video")]);
-  if (tabs.length) {
-    const cur = tabs.find(t => t[0] === state.videoTab[j.id]) || tabs[0];
-    const original = selectedVideo(j) === "full_video" ? "outputs/" + encodeURIComponent(j.full_video) : viewUrl(j.video);
-    return `<div class="media">${cheer}<video controls playsinline preload="none" data-original="${esc(original)}" data-poster="${cur[2]}&amp;poster=1" src="${cur[2]}&amp;preview=1"></video></div>` +
-      (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button data-tab="${t[0]}" class="${t[0] === cur[0] ? "active" : ""}">${t[1]}</button>`).join("")}</div>` : "");
-  }
-  if (j.status === "interrupted") {
-    return `<div class="stage err"><div class="slabel">任务已中断</div></div>`;
-  }
-  if (["done", "error"].includes(j.status)) {
-    return `<div class="stage err"><img src="static/img/oops.png" alt=""><div class="slabel">这次没有可预览的成品</div></div>`;
-  }
-  const p = j.progress || { stage: "queued", percent: 0 };
-  const color = p.stage === "high" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
-  return `<div class="stage run"><img src="static/img/mascot.png" alt="">
-    <div class="slabel">${STAGE[p.stage] || "生成中"}</div>
-    <div class="bar ${color}"><i style="width:${p.percent}%"></i></div>
-    <div class="eta">${p.percent}% · ${fmtEta(p.eta)}${p.live === false ? "（进度监看未连接，时间是估的）" : ""}</div></div>`;
-}
 
 let jobsRequest = 0;
 async function loadJobs() {
   const request = ++jobsRequest;
-  let jobs;
-  try { jobs = await api("api/jobs"); await Studio.poll(); }
-  catch (e) { if (request === jobsRequest) { Studio.offline(e); schedulePoll(true); } return; }
-  if (request !== jobsRequest) return;
-  state.cheer = state.cheer || new Set();
-  for (const j of jobs) {
-    const prev = state.seenStatus[j.id];
-    if (prev && prev !== "done" && j.status === "done") {
-      state.cheer.add(j.id);
-      setTimeout(() => { state.cheer.delete(j.id); renderJobs(); }, 4000);
-    }
-    state.seenStatus[j.id] = j.status;
+  try {
+    const jobs = await api("api/jobs");
+    const queue = await Studio.poll();
+    if (request !== jobsRequest) return;
+    state.jobs = jobs;
+    schedulePoll(Studio.sync(queue));
+  } catch (e) {
+    if (request === jobsRequest) { Studio.offline(e); schedulePoll(true); }
   }
-  state.jobs = jobs;
-  Studio.sync();
-  renderJobs();
-  schedulePoll(Studio.active || jobs.some(j => ["queued", "running", "joining"].includes(j.status)));
 }
-
-function renderJobs() {
-  const list = $("#jobList");
-  // keep playing videos untouched: only re-render cards whose content changed
-  const media = state.jobs.map((j, i) => jobMedia(j, i));
-  const html = state.jobs.map((j, i) => {
-    const skill = j.skill ? (state.config?.skills.find(s => s.id === j.skill)?.title || j.skill) : "";
-    return `<div class="job" data-id="${j.id}">${media[i]}<div class="jbody">
-      <div class="jmeta"><span class="st ${j.status}">${STATUS[j.status]}</span>
-        <span class="task">${TASK_NAME[j.task] || "参考"}${j.extend ? "＋延伸" : ""}</span>
-        <span>${j.width ? `${j.width}×${j.height}` : `${j.aspect} ${j.resolution}`}</span>
-        ${j.mode === "image" ? `<span>${(j.refs || []).length} 张参考</span>` :
-          `<span>${j.seconds}s</span><span>${INTENSITY[j.intensity] || j.intensity}</span>${skill ? `<span>${esc(skill)}</span>` : ""}`}
-        <span>seed ${j.seed}</span><span>${new Date(j.created * 1000).toLocaleString()}</span></div>
-      <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
-      ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
-      <div class="jactions">
-        ${j.status==="done" && (j.image||j.video||j.full_video) ? '<button class="pill small yellow" data-act="view">'+(j.image && j.refs?.length ? "对比原图" : "查看作品")+'</button>' : ""}
-        ${j.status==="error" ? '<button class="pill small" data-act="retry">重试</button>' : ""}
-        <button class="pill small" data-act="reuse">加载设置</button>
-        <button class="pill small" data-act="copy">复制提示词</button>
-        ${j.status === "done" && hasJobMedia(j, "image") ? `<button class="pill small blue" data-act="tovideo" title="把这张图当首帧，直接生成视频">🎬 变成视频</button>` : ""}
-        ${j.status === "done" && (hasJobMedia(j, "full_video") || hasJobMedia(j, "video")) ?
-          `<a class="pill small" href="${jobMediaUrl(j.id, selectedVideo(j))}&amp;download=1" download title="下载当前所选视频的原文件">⬇ 原片</a>` : ""}
-        ${j.status === "done" && (j.image || j.video || j.full_video) ? `<button class="pill small mint" data-act="tolib">＋加入素材库</button>` : ""}
-        <button class="pill small" data-act="del" ${["done", "error"].includes(j.status) ? "" : "disabled"}
-          title="任务结束后可删除记录和对应的成品文件">${j.image || j.video || j.full_video ? "删除作品" : "删除记录"}</button>
-      </div></div></div>`;
-  });
-  // New completions and polling should not reset the active player's position.
-  if (!html.length) {
-    list.innerHTML = '<div class="hint">还没有作品，写一段描述按下「生成视频」吧！</div>';
-    return;
-  }
-  const existing = new Map([...list.children].map(c => [c.dataset.id, c]));
-  const ids = new Set(state.jobs.map(j => j.id));
-  for (const [id, card] of existing) if (!ids.has(id)) card.remove();
-  html.forEach((h, i) => {
-    const id = state.jobs[i].id;
-    let card = existing.get(id);
-    if (card?.dataset.html !== h) {
-      const tmp = document.createElement("div");
-      tmp.innerHTML = h;
-      const next = tmp.firstElementChild;
-      if (card && card.dataset.media === media[i]) {
-        $(".jbody", card).replaceWith($(".jbody", next));
-      } else {
-        if (card) card.replaceWith(next);
-        card = next;
-        const video = $("video[data-poster]", card);
-        if (video) {
-          if (posterObserver) posterObserver.observe(video);
-          else video.poster = video.dataset.poster;
-          video.addEventListener("error", () => {
-            video.src = video.dataset.original;
-            video.load();
-          }, {once: true});
-        }
-      }
-      Object.assign(card.dataset, {html: h, media: media[i]});
-    }
-    if (list.children[i] !== card) list.insertBefore(card, list.children[i] || null);
-    const cheer = $(".cheer", card);
-    if (cheer) cheer.hidden = !state.cheer?.has(id);
-  });
-}
-
-const posterObserver = "IntersectionObserver" in window ? new IntersectionObserver(entries => {
-  for (const entry of entries) if (entry.isIntersecting) {
-    entry.target.poster = entry.target.dataset.poster;
-    posterObserver.unobserve(entry.target);
-  }
-}, {rootMargin: "300px"}) : null;
 
 function schedulePoll(active) {
   schedulePoll.active = active;
@@ -704,24 +580,6 @@ function reuseJob(job) {
   state.rewriteSig = signature();
   markStale();
   toast("已加载这次的设置（含最终提示词）");
-}
-
-// 🖼 → 🎬: the picture becomes the first frame of an I2VA clip. The rewriter sees the picture, so the
-// picture's own description is enough to start from; the current video settings (seconds, intensity) apply.
-async function imageToVideo(job) {
-  toast("把这张图放进素材库，当首帧…");
-  const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
-  if (!assetById(item.id)) state.library.unshift(item);
-  state.videoMode = "frames";
-  setTop("video");
-  state.first = item.id; state.last = null; state.aspect = "auto";
-  syncSegs(); renderSlots();
-  $("#prompt").value = "让这张图自然地动起来，延续画面里的情境：" + job.prompt.replace(MENTION_RE, "").trim();
-  renderHighlight();
-  // the rewrite switch is off in the picture tab (local provider); wait until it is restored for video,
-  // otherwise this clip goes out with the raw Chinese description and H3 reads it aloud / burns subtitles
-  await checkRewriter();
-  await doGenerate(true);
 }
 
 // ------------------------------------------------------------ 🤖 短片助手
@@ -1113,35 +971,6 @@ function bind() {
         .catch(err => toast(err.message, true));
     }
     if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("会在这一段做完后停下")).catch(err => toast(err.message, true));
-  });
-
-  $("#jobList").addEventListener("click", async e => {
-    const card = e.target.closest(".job");
-    const job = state.jobs.find(j => j.id === card?.dataset.id);
-    if (!job) return;
-    if (e.target.dataset.tab) { state.videoTab[job.id] = e.target.dataset.tab; renderJobs(); return; }
-    const act = e.target.dataset.act;
-    try {
-      if (act === "view") Studio.view(job.id);
-      if (act === "retry") await Studio.retry(job);
-      if (act === "reuse") reuseJob(job);
-      if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt); toast("已复制"); }
-      if (act === "tolib") {
-        toast("加入素材库中…");
-        const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
-        state.library.unshift(item);
-        renderLibrary();
-        toast("已加入素材库，可以拿来延伸或当参考 🧵");
-      }
-      if (act === "tovideo") await imageToVideo(job);
-      if (act === "del") {
-        const what = job.full_video && job.video ? "延伸完整版和新片段" : job.image ? "图片" : job.video || job.full_video ? "视频" : "";
-        if (!confirm(what ? "确定删除这条记录和对应的" + what + "？\n开启云盘保存时，云盘中的原文件也会删除。素材库副本和参考素材保留。" : "确定删除这条任务记录？")) return;
-        const result = await api("api/jobs/delete", { id: job.id, delete_files: true });
-        toast(result.shared ? "记录已删除，其他任务共用的文件已保留" : result.removed ? "已删除记录和 " + result.removed + " 个成品文件" : "记录已删除，未找到对应成品文件");
-        await loadJobs();
-      }
-    } catch (err) { toast(err.message, true); }
   });
 
   $("#openSettings").addEventListener("click", openSettings);

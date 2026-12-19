@@ -6,7 +6,8 @@ const Studio = (() => {
   const guard = fn => async (...args) => {try {await fn(...args);} catch(e){toast(e.message,true);}};
   const key = "h3-lite-draft-v1";
   const media = (j,k) => "api/jobs/media?id="+encodeURIComponent(j.id)+"&kind="+(k || (j.image?"image":j.full_video?"full_video":"video"));
-  let ready=false, last="", lastCloud="", changed=0, writing=false, tuned="", queue=[], misses=0, current=null, browsing=[], shown=[], selected=new Set(), lastGrid="";
+  let ready=false, last="", lastCloud="", changed=0, writing=false, tuned="", misses=0, current=null, browsing=[], shown=[], selected=new Set(), lastGrid="";
+  let workType="", selecting=false, lastQueue="", lastFailed="", workKind="";
   let paintId=null, strokes=[], activePen=null;
   function drawMask() {
     const c=el("paintCanvas"), ctx=c.getContext("2d");
@@ -188,67 +189,85 @@ const Studio = (() => {
     toast(result.duplicate?"任务已在队列中，无需重复提交":"已加入队列 · "+result.accepted+" 个任务");
     pane("results");
   }
-  async function retry(job){
-    const task=queue.find(t=>t.job===job.id && t.state==="failed");
-    if(task) await call("retry",{id:task.id});
-    else {
-      const req={};
-      for(const k of ["prompt","final_prompt","mode","aspect","tray","image_size","seconds","resolution","intensity","skill","seed","first_id","last_id","fast","advanced"]) req[k]=job[k];
-      await submit(req,true,true);
-    }
-    await loadJobs();
-  }
   function offline(e){
     el("offline").hidden=false;
     el("offline").textContent="连接中断，正在重连 · 第 "+(++misses)+" 次 · "+e.message.slice(0,90);
   }
   async function poll(){
     if(!ready) await init();
-    const data=await call("queue");
+    return call("queue");
+  }
+  function sync(data){
     if(misses) {misses=0;toast("已重新连接");checkComfy();}
     el("offline").hidden=true;
-    queue=data.items;
-    const n=queue.filter(t=>t.state!=="failed").length;
+    const jobs=new Map(state.jobs.map(j=>[j.id,j]));
+    const active=new Set(["queued","running","joining"]);
+    const queue=data.items.filter(t=>t.state!=="failed"&&(!jobs.has(t.job)||active.has(jobs.get(t.job).status)));
+    const tracked=new Set(queue.map(t=>t.job));
+    const legacy=state.jobs.filter(j=>active.has(j.status)&&!tracked.has(j.id));
+    const failed=data.items.filter(t=>t.state==="failed"&&!["interrupted","done"].includes(jobs.get(t.job)?.status));
+    const n=queue.length+legacy.length;
     el("pending").textContent=n || "";
-    el("queuePanel").hidden=!queue.length&&!data.notice;
-    el("queueTitle").textContent=data.notice || "生成队列 · "+n+" 项进行中或等待中";
+    el("queueNotice").hidden=!data.notice;
+    el("queueNotice").textContent=data.notice;
     const button=(k,label)=>'<button class="pill small" data-q="'+k+'">'+label+'</button>';
-    const html=queue.map(t=>'<div data-queue="'+t.id+'"><b>'+({waiting:"等待",running:"生成中",starting:"提交中",failed:"失败"})[t.state]+' · '+(t.mode==="image"?(t.base==="qwen"?"Noct-Q V4":t.base==="sft"?"MOSS SFT":"Dirty-Moss"):"视频")+'</b> '+esc(t.prompt)+'<small> #'+esc(t.seed)+'</small>'+
-      (t.error?'<div class="error">'+esc(t.error)+'</div>':'')+
-      (t.state==="waiting"?button("up","上移")+button("down","下移")+button("cancel","取消"):t.state==="failed"?button("retry","重试")+button("cancel","移除"):t.stopping?" · 正在停止…":button("stop","停止生成"))+'</div>').join("");
-    if(el("queueList").innerHTML!==html) el("queueList").innerHTML=html;
+    const stages={prepare:"准备素材、加载模型",draw:"生成画面",low:"生成动作与构图",high:"生成画面细节",decode:"解码并保存",join:"正在接回原片"};
+    function row(t,j){
+      const p=j?.progress;
+      const waiting=t?.state==="waiting"||j?.status==="queued"||p?.stage==="queued";
+      const status=t?.stopping?"正在停止…":j?.status==="joining"?"正在接回原片":
+        t?.state==="starting"?"提交中":waiting?"排队中":t?.state==="failed"?"失败":stages[p?.stage]||"生成中";
+      const mode=(t?.mode||j?.mode)==="image"?"图片":"视频";
+      const progress=p&&!waiting&&!t?.stopping?'<progress max="100" value="'+Math.max(0,Math.min(100,Number(p.percent)||0))+'" aria-label="生成进度"></progress><small>'+
+        esc(p.percent)+'%'+(p.eta>0?" · "+fmtEta(p.eta):"")+'</small>':"";
+      const error=t?.error||j?.error;
+      let actions="";
+      if(t?.state==="failed") actions=button("retry","重试")+button("cancel","移除");
+      else if(t?.state==="waiting") actions=button("cancel","取消排队")+button("up","上移")+button("down","下移");
+      else if(!t?.stopping&&j?.status!=="joining"){
+        actions=button(t?"stop":"stop_job", waiting?"取消排队":"停止生成");
+      }
+      return '<article data-queue="'+esc(t?.id||j.id)+'"><b>'+status+' · '+mode+'</b><p>'+esc(t?.prompt||j?.prompt||"")+'</p>'+
+        progress+(error?'<small class="error">'+esc(error)+'</small>':"")+(actions?'<div class="studioLine">'+actions+'</div>':"")+'</article>';
+    }
+    const html=[...legacy.map(j=>row(null,j)),...queue.map(t=>row(t,jobs.get(t.job)))].join("")||'<p class="hint">暂无进行中的任务</p>';
+    if(html!==lastQueue){lastQueue=html;el("queueList").innerHTML=html;}
+    const errors=failed.map(t=>row(t,null)).join("");
+    if(errors!==lastFailed){lastFailed=errors;el("failedList").innerHTML=errors;}
+    el("failedQueue").hidden=!failed.length;
+    if(failed.length)el("failedQueue").querySelector("summary").textContent="失败任务 · "+failed.length;
+    else el("failedQueue").open=false;
+    grid();
+    return !!n;
   }
   const model=j=>j.image?(j.advanced?.base==="sft"?"MOSS SFT":({moss:"Dirty-Moss",qwen:"Noct-Q V4",ph3:"P-H3"}[j.engine]||"旧版图片")):"H3";
   const day=j=>{const d=new Date(j.created*1000);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10);};
   const works=()=>state.jobs.filter(j=>j.status==="done"&&(j.image||j.video||j.full_video));
   function gallery(){
-    selected.clear();lastGrid="";
+    selected.clear();selecting=false;lastGrid="";
     el("works").showModal();grid();
   }
   function grid(){
     if(!el("works").open) return;
-    const all=works(),filter=val("filterType"),query=val("searchWorks").toLowerCase(),m=val("filterModel");
-    const keys=Array.from(new Set(all.map(model)));
-    if(keys.join()!==el("filterModel").dataset.keys){
-      el("filterModel").dataset.keys=keys.join();
-      el("filterModel").innerHTML='<option value="">全部模型</option>'+keys.map(v=>'<option>'+v+'</option>').join("");
-      if(keys.includes(m)) el("filterModel").value=m;
-    }
-    shown=all.filter(j=>(!filter||(filter==="star"?j.favorite:filter===(j.image?"image":"video")))&&
-      (!val("filterModel")||model(j)===val("filterModel"))&&(!val("filterDay")||day(j)===val("filterDay"))&&
-      [j.prompt,j.final_prompt,j.seed].join(" ").toLowerCase().includes(query));
+    shown=works().filter(j=>!workType||(workType==="star"?j.favorite:workType===(j.image?"image":"video")));
     const ids=new Set(shown.map(j=>j.id));
     for(const id of selected) if(!ids.has(id)) selected.delete(id);
+    el("workFilters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.type===workType));
+    el("bulkWorks").hidden=!selecting;
+    el("selectWorks").textContent=selecting?"退出选择":"选择";
+    el("selectWorks").setAttribute("aria-pressed",selecting);
     el("total").textContent=shown.length+" 件";
     el("picked").textContent="已选 "+selected.size;
     el("pickAll").textContent=shown.length && shown.length===selected.size?"取消全选":"全选";
     document.querySelectorAll("[data-bulk]").forEach(b=>b.disabled=!selected.size);
-    const sig=JSON.stringify(shown.map(j=>[j.id,!!j.favorite]));
+    const sig=JSON.stringify([selecting,shown.map(j=>[j.id,!!j.favorite])]);
     if(sig!==lastGrid){
       lastGrid=sig;
-      el("tiles").innerHTML=shown.map(j=>'<article data-work="'+esc(j.id)+'"><button data-open><img loading="lazy" style="--ratio:'+Math.max(0.45,Math.min(2,(Number(j.width)/Number(j.height))||1))+'" src="'+media(j)+(j.image?"&preview=1":"&poster=1")+'" alt="'+model(j)+'"><span>'+model(j)+' · '+day(j)+'</span></button><input aria-label="选择作品" type="checkbox"><button data-star aria-label="收藏">'+(j.favorite?"★":"☆")+'</button></article>').join("")||'<p>暂无符合条件的作品</p>';
+      el("tiles").innerHTML=shown.map(j=>'<article data-work="'+esc(j.id)+'"><button data-open><img loading="lazy" src="'+media(j)+
+        (j.image?"&preview=1":"&poster=1")+'" alt=""><span>'+(j.image?"图片":"视频")+' · '+day(j)+'</span></button>'+
+        (selecting?'<input aria-label="选择作品" type="checkbox">':"")+'</article>').join("")||'<p class="hint">暂无作品</p>';
     }
-    el("tiles").querySelectorAll("article").forEach(a=>{a.querySelector("input").checked=selected.has(a.dataset.work);});
+    el("tiles").querySelectorAll("input").forEach(a=>{a.checked=selected.has(a.closest("article").dataset.work);});
   }
   async function star(ids,value){
     await call("star",{ids,value});await loadJobs();
@@ -276,27 +295,47 @@ const Studio = (() => {
     el("stage").dataset.show=mode;el("split").hidden=mode!=="split";
     el("stage").style.setProperty("--cut",val("split")+"%");
   }
+  function workMedia(j, kind){
+    workKind=kind|| (j.image?"image":j.full_video?"full_video":"video");
+    const url=media(j,workKind);
+    el("stage").innerHTML=j.image?'<img class="after" alt="成品" src="'+url+'">':
+      '<video playsinline controls preload="metadata" poster="'+url+'&poster=1" src="'+url+'&preview=1"></video>';
+    const video=el("stage").querySelector("video");
+    if(video) video.addEventListener("error",()=>{video.src=url;},{once:true});
+    el("workActions").querySelector("a").href=url+"&download=1";
+    const variant=el("workExtras").querySelector('[data-op="variant"]');
+    if(variant) variant.textContent=workKind==="full_video"?"看新片段":"看完整版";
+  }
   function view(id,list=works()){
-    const j=state.jobs.find(j=>j.id===id);if(!j)return;
+    const j=state.jobs.find(j=>j.id===id);if(!j||j.status!=="done")return;
     current=j;browsing=list;
     if(!el("viewer").open) el("viewer").showModal();
     el("position").textContent=(list.findIndex(t=>t.id===id)+1)+" / "+list.length;
-    const url=media(j);
+    el("prevWork").disabled=el("nextWork").disabled=list.length<2;
+    el("workDetails").open=false;
     el("comparison").hidden=true;el("similar").textContent="";show("after");
-    el("stage").innerHTML=j.image?'<img class="after" alt="成品" src="'+url+'">':'<video playsinline controls src="'+url+'&preview=1"></video>';
+    el("workActions").innerHTML='<a class="pill" download>下载原件</a><button class="pill" data-op="reuse">复用设置</button>'+
+      '<button class="pill" data-op="star">'+(j.favorite?"已收藏":"收藏")+'</button>';
+    el("workExtras").innerHTML=(j.image?'<button class="pill" data-op="edit">继续编辑</button><button class="pill" data-op="video">转视频</button>':'')+
+      (j.image&&j.refs?.length?'<button class="pill" data-op="compare">对比原图</button>':'')+
+      (j.video&&j.full_video?'<button class="pill" data-op="variant"></button>':'')+
+      '<button class="pill" data-op="copy">复制提示词</button><button class="pill" data-op="library">加入素材库</button>'+
+      '<button class="pill danger" data-op="delete">删除作品</button>';
+    workMedia(j);
     const a=j.advanced;
     const extra=a?.mask?" · 局部重绘":a?.hires?" · 二次强度 "+(a.refine??.15):"";
     el("workInfo").textContent=[model(j)+extra,day(j),j.width+" × "+j.height,"种子 "+j.seed,(j.refs?.length||0)+" 张参考",
       j.steps+" 步",a?("CFG "+a.cfg+" · "+a.sampler+" / "+a.scheduler+(j.refs?.length?(j.engine==="qwen"?"":" · 编辑 LoRA "+a.strength)+" · 重绘 "+(a.denoise??1):a.hires?" · 高清重绘":"")):"",
       j.finished?"任务用时 "+Math.max(0,Math.round(j.finished-j.created))+" 秒":""].filter(Boolean).join("  ·  ")+"\n"+(j.final_prompt||j.prompt)+(a?.negative?"\n负面提示词："+a.negative:"");
-    el("workActions").innerHTML='<button class="pill yellow" data-op="star">'+(j.favorite?"取消收藏":"收藏")+'</button><button class="pill" data-op="reuse">复用设置</button><a class="pill" href="'+url+'&download=1" download>下载原件</a>'+
-      (j.image?'<button class="pill" data-op="edit">继续编辑</button><button class="pill" data-op="video">转视频</button>':'');
-    if(j.image && j.refs?.length) call("compare?id="+encodeURIComponent(j.id)).then(r=>{
-      if(current!==j)return;
-      const img=new Image();img.alt="原图";img.className="before";img.src="library/"+r.file.split("/").map(encodeURIComponent).join("/");
-      el("stage").append(img);el("comparison").hidden=false;el("split").value=50;show("split");
-      el("similar").textContent="左侧原图 · 右侧成品　缩略图平均色差 "+r.difference+"%"+(r.difference<1?"　与原图高度相似，请核对编辑指令和参数。":"");
-    }).catch(e=>{if(current===j)el("workInfo").textContent+="\n无法对比 · "+e.message;});
+  }
+  async function compareWork(j){
+    if(!el("comparison").hidden){show("split");return;}
+    const r=await call("compare?id="+encodeURIComponent(j.id));
+    if(current!==j||!el("viewer").open||!el("comparison").hidden)return;
+    const img=new Image();img.alt="原图";img.className="before";img.src="library/"+r.file.split("/").map(encodeURIComponent).join("/");
+    el("stage").append(img);el("comparison").hidden=false;el("split").value=50;show("split");
+    el("similar").textContent="左侧原图 · 右侧成品 · 缩略图平均色差 "+r.difference+"%";
+    el("stage").scrollIntoView({block:"nearest"});
   }
   function move(n){
     const index=browsing.findIndex(j=>j.id===current.id);
@@ -304,15 +343,36 @@ const Studio = (() => {
   }
   async function workAction(op){
     const j=current;
+    if(!op||!j)return;
     if(op==="star"){
       await star([j.id],!j.favorite);
-      return view(j.id,browsing);
+      if(current===j){
+        current=state.jobs.find(item=>item.id===j.id)||j;
+        el("workActions").querySelector('[data-op="star"]').textContent=current.favorite?"已收藏":"收藏";
+      }
+      return;
     }
-    if(!op)return;
-    el("viewer").close();el("works").close();pane("compose");
-    if(op==="reuse")return reuseJob(j);
+    if(op==="compare")return compareWork(j);
+    if(op==="variant")return workMedia(j,workKind==="full_video"?"video":"full_video");
+    if(op==="copy"){
+      await navigator.clipboard.writeText(j.final_prompt||j.prompt);
+      return toast("已复制提示词");
+    }
+    if(op==="delete"){
+      if(!confirm("删除此作品及对应文件？延伸视频的完整版和新片段会一并删除。素材库副本会保留。"))return;
+      await api("api/jobs/delete",{id:j.id,delete_files:true});
+      el("viewer").close();
+      await loadJobs();
+      return toast("已删除作品");
+    }
+    if(op==="reuse"){
+      el("viewer").close();el("works").close();
+      return reuseJob(j);
+    }
     const item=await api("api/library/from_job",{id:j.id,folder:state.folder});
     if(!assetById(item.id))state.library.unshift(item);
+    if(op==="library"){renderLibrary();return toast("已加入素材库");}
+    el("viewer").close();el("works").close();pane("compose");
     state.tray=[];state.first=state.last=null;state.aspect="auto";
     if(op==="edit"){setTop("image");addToTray(item.id);}
     else {state.videoMode="frames";setTop("video");state.first=item.id;}
@@ -347,23 +407,30 @@ const Studio = (() => {
     el("advanced").oninput=e=>{if(e.target.id!=="preset")el("preset").value="manual";};
     el("imgSizeSeg").addEventListener("click",()=>{if(val("preset")==="normal")el("hires").checked=state.imageSize!=="1K";el("refineBox").hidden=!el("hires").checked;});
     el("seed").oninput=()=>{el("strategy").value=val("seed")===""?"random":"fixed";};
-    el("queueList").onclick=guard(async e=>{
-      const action=e.target.dataset.q;
-      if(!action)return;
-      const id=e.target.closest("[data-queue]").dataset.queue;
-      if(action==="stop"&&!confirm("停止这条任务？本次生成进度会丢失，后续任务将继续。"))return;
-      await call(action,{id});
-      await loadJobs();
+    el("queuePanel").onclick=guard(async e=>{
+      const button=e.target.closest("[data-q]");
+      if(!button||button.disabled)return;
+      const action=button.dataset.q;
+      const id=button.closest("[data-queue]").dataset.queue;
+      if((action==="stop_job"||action==="stop")&&!confirm("取消或停止这条任务？已执行的进度会丢失。"))return;
+      button.disabled=true;
+      try{await call(action,{id});}
+      finally{await loadJobs();button.disabled=false;}
     });
     el("recover").onclick=guard(async()=>{const d=await call("draft");if(confirm("用服务端最近保存的草稿替换当前输入？"))await restore(d);});
     document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
-    for(const id of ["searchWorks","filterDay","filterModel","filterType"])el(id).oninput=grid;
+    el("workFilters").onclick=e=>{
+      const b=e.target.closest("[data-type]");if(!b)return;
+      workType=b.dataset.type;grid();
+    };
+    el("selectWorks").onclick=()=>{selecting=!selecting;selected.clear();grid();};
     el("pickAll").onclick=()=>{selected=selected.size===shown.length?new Set():new Set(shown.map(j=>j.id));grid();};
     el("tiles").onclick=guard(async e=>{
-      const id=e.target.closest("article")?.dataset.work;if(!id)return;
-      if(e.target.closest("[data-open]"))return view(id,shown);
-      if(e.target.closest("[data-star]"))return star([id],!shown.find(j=>j.id===id).favorite);
-      if(e.target.checked)selected.add(id);else selected.delete(id);grid();
+      const tile=e.target.closest("article");if(!tile)return;
+      const id=tile.dataset.work;
+      if(!selecting)return view(id,shown);
+      if(e.target.matches("input")?e.target.checked:!selected.has(id))selected.add(id);else selected.delete(id);
+      grid();
     });
     document.querySelectorAll("[data-bulk]").forEach(b=>b.onclick=guard(async()=>{
       if(el("works").dataset.busy)return;
@@ -378,10 +445,11 @@ const Studio = (() => {
     el("split").oninput=()=>show("split");
     document.querySelectorAll("[data-show]").forEach(b=>b.onclick=()=>show(b.dataset.show));
     el("workActions").onclick=guard(e=>workAction(e.target.dataset.op));
+    el("workExtras").onclick=guard(e=>workAction(e.target.dataset.op));
     setInterval(save,700);
     window.addEventListener("pagehide",save);
     window.addEventListener("online",()=>{loadJobs();checkComfy();});
     document.addEventListener("visibilitychange",()=>{if(document.hidden)save();});
   }
-  return {bind,tune,init,submit,retry,reuse,view,offline,poll,sync:grid,get active(){return queue.some(t=>t.state!=="failed");}};
+  return {bind,tune,init,submit,reuse,offline,poll,sync};
 })();

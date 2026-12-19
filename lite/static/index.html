@@ -200,22 +200,27 @@
 
   <!-- 结果 -->
   <section class="panel results">
-    <div class="panel-head"><h2><span class="dot blue"></span>生成结果</h2></div>
-    <section id="queuePanel" hidden><strong id="queueTitle"></strong><div id="queueList"></div></section>
-    <div id="jobList" class="job-list"></div>
+    <div class="panel-head"><h2><span class="dot blue"></span>任务</h2></div>
+    <section id="queuePanel">
+      <p class="hint" id="queueNotice" hidden></p>
+      <div id="queueList"></div>
+      <details id="failedQueue" hidden><summary></summary><div id="failedList"></div></details>
+    </section>
   </section>
 </main>
 
 <nav id="dock"><button data-pane="compose" class="on">创作</button><button data-pane="results">任务 <span id="pending"></span></button><button data-pane="works">作品</button><button data-pane="library">素材</button><button data-pane="settings">设置</button></nav>
 <dialog id="writer"><div class="studioLine"><strong>编辑提示词</strong><button class="pill blue" id="applyText">完成</button></div><textarea id="largeText"></textarea></dialog>
 <dialog id="works">
-  <div class="studioLine"><h2>作品图库 <small id="total"></small></h2><button class="pill" data-close>关闭</button></div>
-  <div class="filters"><input type="search" placeholder="搜索提示词或种子" id="searchWorks">
-    <select id="filterType"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="star">仅收藏</option></select>
-    <select id="filterModel"><option value="">全部模型</option></select><input type="date" id="filterDay" aria-label="日期">
+  <div class="studioLine"><h2>作品 <small id="total"></small></h2><button class="pill small" id="selectWorks" aria-pressed="false">选择</button><button class="pill" data-close>关闭</button></div>
+  <div class="studioLine workFilters" id="workFilters" role="group" aria-label="筛选作品">
+    <button class="pill small" data-type="" aria-pressed="true">全部</button>
+    <button class="pill small" data-type="image" aria-pressed="false">图片</button>
+    <button class="pill small" data-type="video" aria-pressed="false">视频</button>
+    <button class="pill small" data-type="star" aria-pressed="false">收藏</button>
   </div>
-  <div class="studioLine bulk"><button class="pill small" id="pickAll">全选</button><span id="picked"></span><button class="pill small" data-bulk="star">收藏</button><button class="pill small" data-bulk="zip">打包下载</button><button class="pill small" data-bulk="lib">加入素材库</button><button class="pill small danger" data-bulk="delete">删除</button></div>
   <div id="wall"><div id="tiles"></div></div>
+  <div class="studioLine bulk" id="bulkWorks" hidden><button class="pill small" id="pickAll">全选</button><span id="picked"></span><button class="pill small" data-bulk="star">收藏</button><button class="pill small" data-bulk="zip">打包下载</button><button class="pill small" data-bulk="lib">加入素材库</button><button class="pill small danger" data-bulk="delete">删除</button></div>
 </dialog>
 <dialog id="viewer">
   <div class="studioLine"><button class="pill" id="prevWork">上一件</button><b id="position"></b><button class="pill" id="nextWork">下一件</button><button class="pill" data-close>关闭</button></div>
@@ -223,7 +228,10 @@
     <div class="studioLine"><button class="pill small" data-show="split">滑动对比</button><button class="pill small" data-show="side">并排</button><button class="pill small" data-show="before">原图</button><button class="pill small" data-show="after">成品</button></div>
     <input type="range" id="split" min="0" max="100" value="50" aria-label="原图可见比例"><div id="similar"></div>
   </div>
-  <div id="workInfo"></div><div class="studioLine" id="workActions"></div>
+  <div class="studioLine" id="workActions"></div>
+  <details id="workDetails"><summary>详情与更多操作</summary>
+    <div id="workInfo"></div><div class="studioLine" id="workExtras"></div>
+  </details>
 </dialog>
 <!-- 设置 -->
 <dialog id="settings">

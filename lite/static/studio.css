@@ -1,10 +1,10 @@
 #dock {display:none}
 #offline {position:fixed;top:6px;z-index:20;max-width:95vw;left:50%;transform:translateX(-50%);background:var(--yellow);border:2px solid var(--ink);border-radius:14px;padding:8px 14px;overflow-wrap:anywhere}
-.studioLine,.filters {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.studioLine {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .studioLine>strong,.studioLine h2,#saved,#position {margin:0 auto 0 0}
 .studioLine h2 small {color:var(--muted);font-size:13px}
 .wide {grid-column:1/-1}
-#advanced,#queuePanel {border:2px solid var(--ink);border-radius:16px;padding:12px;background:#f4f7ff}
+#advanced {border:2px solid var(--ink);border-radius:16px;padding:12px;background:#f4f7ff}
 #advanced summary {cursor:pointer;font-weight:800}
 #paintBox,#baseBox {grid-column:1/-1;min-width:0}
 #paintCanvas {display:block;max-width:100%;max-height:56vh;width:auto;height:auto;margin:12px auto;touch-action:none;cursor:crosshair;background-position:center;background-size:100% 100%;opacity:.999}
@@ -12,29 +12,30 @@
 #paintTools button {margin-top:8px}
 .tune {display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:12px;margin:15px 0}
 .tune label {font-weight:700;font-size:13px;min-width:0}
-.tune select,.tune input:not([type=checkbox]),.tune textarea,.filters>* {background:white;padding:8px 10px;border:2px solid var(--ink);border-radius:11px;min-width:0}
+.tune select,.tune input:not([type=checkbox]),.tune textarea {background:white;padding:8px 10px;border:2px solid var(--ink);border-radius:11px;min-width:0}
 .tune select,.tune input:not([type=checkbox]),.tune textarea {display:block;width:100%;margin-top:5px}
-#queuePanel {background:#fff6d7;overflow-wrap:anywhere;flex:none}
-#queueList {max-height:33vh;overflow:auto}
-#queueList>div {border-top:1px dashed #bdb192;margin-top:9px;padding:8px 0}
-#queueList small {display:block;color:var(--muted)}
-#queueList button {margin:5px 5px 0 0}
+#queuePanel {overflow-wrap:anywhere;overflow:auto;min-height:0}
+#queuePanel article {border:1px solid #d7d3e6;border-radius:12px;background:#f8f7ff;margin:0 0 8px;padding:12px}
+#queuePanel article p {margin:4px 0;color:var(--muted);font-size:13px}
+#queuePanel progress {display:block;width:100%;height:10px;margin:8px 0;accent-color:var(--blue)}
+#queuePanel small {display:block;color:var(--muted)}
+#queuePanel .studioLine {margin-top:8px}
+#failedQueue summary,#workDetails summary {cursor:pointer;color:var(--muted);font-size:14px;padding:10px 0}
 #works,#viewer,#writer {padding:18px;overflow:auto;overscroll-behavior:contain;width:min(1100px,94vw);max-height:92dvh}
 #works {display:flex;flex-direction:column;gap:14px;height:88dvh;overflow:hidden}
 #works:not([open]) {display:none}
-.filters input[type=search] {flex:1 1 180px}
-.bulk {padding-bottom:10px;border-bottom:2px dashed #dedce9}
-.bulk .danger {color:#ac1640}
-#wall {overflow:auto;flex:1;min-height:0;padding:5px}
-#tiles {columns:190px;column-gap:14px}
-#tiles article {break-inside:avoid;margin:0 0 14px}
-#tiles article {position:relative;min-width:0;overflow:hidden;border:2px solid var(--ink);border-radius:16px;background:#f8f7ff}
+#workFilters button[aria-pressed=true] {background:var(--blue);color:white}
+.bulk {padding-top:10px;border-top:1px solid #dedce9}
+.bulk[hidden] {display:none}
+.bulk .danger,#workExtras .danger {color:#ac1640}
+#wall {overflow:auto;flex:1;min-height:0;padding:3px}
+#tiles {display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:12px}
+#tiles article {position:relative;min-width:0;overflow:hidden;border:1px solid #d7d3e6;border-radius:12px;background:#f8f7ff}
 #tiles article:has(:checked) {outline:3px solid var(--blue);outline-offset:1px}
 #tiles [data-open] {background:none;border:none;padding:0;width:100%}
-#tiles img {display:block;width:100%;aspect-ratio:var(--ratio,1);object-fit:cover;background:#e8e6f1}
-#tiles span {display:block;font-weight:700;font-size:12px;padding:8px 2px}
-#tiles input,#tiles [data-star] {position:absolute;top:7px;left:7px;width:24px;height:24px;margin:0;accent-color:var(--blue)}
-#tiles [data-star] {left:auto;right:7px;border-radius:50%;border:1px solid var(--ink);background:white;font-size:22px;width:34px;height:34px;line-height:1}
+#tiles img {display:block;width:100%;aspect-ratio:1;object-fit:cover;background:#e8e6f1}
+#tiles span {display:block;text-align:left;color:var(--muted);font-size:12px;padding:7px 8px}
+#tiles input {position:absolute;top:7px;left:7px;width:24px;height:24px;margin:0;accent-color:var(--blue)}
 #viewer {width:min(920px,96vw)}
 #stage {background:#171627;position:relative;border-radius:16px;overflow:hidden;margin:14px 0;display:flex;height:49dvh;align-items:center;justify-content:center;--cut:50%}
 #stage img,#stage video {width:100%;height:100%;object-fit:contain;min-width:0}
@@ -58,10 +59,9 @@
   .compose .rewrite-row {position:sticky;bottom:calc(56px + env(safe-area-inset-bottom));background:var(--paper);z-index:6}
   #works,#viewer,#writer {width:100vw;max-width:100vw;padding:12px 12px calc(14px + env(safe-area-inset-bottom));max-height:94dvh;position:fixed;inset:auto 0 0;border-radius:20px 20px 0 0;margin:0}
   #works {height:94dvh;gap:10px}
-  #tiles {columns:2;column-gap:10px}
+  #tiles {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   #tiles span {font-size:11px}
   #stage {height:42dvh}
-  .filters>* {flex:1 1 43%;width:45%;font-size:16px}
   .studioLine {gap:6px}
   .studioLine .pill {padding:7px 10px;font-size:13px}
   .compose input,.compose textarea,.compose select,.tune input,.tune textarea,.tune select {font-size:16px}
@@ -69,7 +69,6 @@
   .compose .top {padding:8px 4px;font-size:14px}
   #pending {font-size:11px}
   #saved {font-size:11px}
-  #queueList {max-height:44dvh}
   #writer {height:92dvh;display:flex;flex-direction:column}
   #writer:not([open]) {display:none}
   #largeText {flex:1;min-height:0}

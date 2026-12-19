@@ -15,6 +15,9 @@ from pathlib import Path
 import storage_graph
 
 
+ACTIVE_JOBS = ("queued", "running")
+
+
 class Studio:
     def __init__(self, server):
         self.s = server
@@ -24,8 +27,10 @@ class Studio:
         self.notice = ""
         self.batch = None
         for t in self.data["items"]:
-            if t["state"] in ("starting", "running"):
+            if t["state"] == "starting" or (t["state"] == "running" and not t.get("job")):
                 t.update(state="failed", error="服务曾重启，请核对生成记录后再重试。")
+            # A previous worker's acknowledgement cannot confirm a new stop request.
+            t.pop("sent", None)
 
     def save(self):
         self.s.save_json(self.path, self.data)
@@ -82,6 +87,8 @@ class Studio:
                         job["favorite"] = bool(b["value"])
                 s.save_json(s.JOBS_PATH, jobs)
             return {"ok": True}
+        if action == "stop_job":
+            return self.stop_unmanaged(b["id"])
         with self.cv:
             if action == "draft":
                 s.save_json(s.DATA / "draft.json", b["draft"])
@@ -95,14 +102,15 @@ class Studio:
                     raise
             items = self.data["items"]
             t = next((t for t in items if t["id"] == b["id"]), None)
-            if action == "stop" and t and t["state"] in ("starting", "running"):
+            # A waiting task can start between the last poll and a tap on Cancel.
+            if action in ("stop", "cancel") and t and t["state"] in ("starting", "running"):
                 t.setdefault("stop", time.time())
                 t.pop("error", None)
                 self.save()
                 return {"ok": True}
             if not t or t["state"] not in ("waiting", "failed"):
                 raise ValueError("任务已开始或已移出队列")
-            if action == "cancel":
+            if action in ("cancel", "stop"):
                 items.remove(t)
             elif action == "retry" and t["state"] == "failed":
                 items.remove(t)
@@ -126,36 +134,92 @@ class Studio:
                 prompt=t["request"]["prompt"][:60], seed=t["request"]["seed"], mode=t["request"]["mode"],
                 stopping=bool(t.get("stop")), job=t.get("job"), error=t.get("error","")) for t in self.data["items"]]}
 
-    def stop_job(self, cfg, t):
-        s, pid = self.s, t["job"]
-        q = s.comfy(cfg, "/queue", timeout=10)
-        if any(row[1] == pid for row in q["queue_running"]):
-            path, body = "/interrupt", {"prompt_id": pid}
-        elif any(row[1] == pid for row in q["queue_pending"]):
-            path, body = "/queue", {"delete": [pid]}
-        else:
-            # Serialize against browser refresh and preserve a concurrent success.
-            with s.REFRESH_LOCK:
+    def stop_target(self, cfg, pid):
+        queue = self.s.comfy(cfg, "/queue", timeout=10)
+        if any(row[1] == pid for row in queue["queue_running"]):
+            return "/interrupt", {"prompt_id": pid}
+        if any(row[1] == pid for row in queue["queue_pending"]):
+            return "/queue", {"delete": [pid]}
+        return None, None
+
+    @staticmethod
+    def send_stop(cfg, path, body):
+        # ComfyUI acknowledges control requests with an empty body.
+        req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + path,
+            data=json.dumps(body).encode(), headers={"Content-Type":"application/json"})
+        with urllib.request.urlopen(req, timeout=10) as response:
+            if response.status not in (200, 204):
+                raise RuntimeError(f"ComfyUI {path} HTTP {response.status}")
+
+    @staticmethod
+    def interrupted(entry):
+        return entry and any(event[0] == "execution_interrupted"
+                             for event in entry["status"].get("messages", []))
+
+    def retire_jobs(self, cfg, ids, cancelled=False):
+        """Recheck engine state under the same lock as upstream result collection."""
+        s = self.s
+        with s.REFRESH_LOCK:
+            queue = s.comfy(cfg, "/queue", timeout=10)
+            present = {row[1] for name in ("queue_running", "queue_pending") for row in queue[name]}
+            retired = set()
+            for pid in ids - present:
                 entry = s.history_entry(cfg, pid)
-                if entry and entry["status"].get("status_str") != "error":
-                    return False
+                if not entry or self.interrupted(entry):
+                    retired.add(pid)
+            if retired:
                 with s.lock:
                     jobs = s.load_json(s.JOBS_PATH, [])
-                    for job in jobs:
-                        if job["id"] == pid and job["status"] in ("queued","running","error"):
-                            job.update(status="interrupted", finished=time.time(), error="")
-                    s.save_json(s.JOBS_PATH, jobs)
+                    statuses = ACTIVE_JOBS + (("error",) if cancelled else ())
+                    changed = [job for job in jobs if job["id"] in retired and job["status"] in statuses]
+                    for job in changed:
+                        job.update(status="interrupted", finished=time.time(), error="")
+                    if changed:
+                        s.save_json(s.JOBS_PATH, jobs)
+            return retired
+
+    def refresh_jobs(self, cfg):
+        s = self.s
+        # Recently accepted prompts get a short grace period for state propagation.
+        ids = {j["id"] for j in s.load_json(s.JOBS_PATH, []) if
+               j["status"] in ACTIVE_JOBS and time.time() - j["created"] >= 15}
+        if ids:
+            self.retire_jobs(cfg, ids)
+        return s.refresh_jobs(cfg)
+
+    def stop_unmanaged(self, pid):
+        s = self.s
+        with self.cv:
+            task = next((t for t in self.data["items"] if t.get("job") == pid and t["state"] == "running"), None)
+            if task:
+                return self.action("stop", {"id": task["id"]})
+        with s.lock:
+            if not any(j["id"] == pid and j["status"] in ACTIVE_JOBS for j in s.load_json(s.JOBS_PATH, [])):
+                raise ValueError("任务已退出队列，请刷新任务页。")
+        cfg = s.load_config()
+        path, body = self.stop_target(cfg, pid)
+        if path:
+            self.send_stop(cfg, path, body)
+        if path == "/queue":
+            # A pending prompt may move to running during deletion.
+            next_path, next_body = self.stop_target(cfg, pid)
+            if next_path == "/interrupt":
+                self.send_stop(cfg, next_path, next_body)
+        self.retire_jobs(cfg, {pid}, cancelled=True)
+        return {"ok": True}
+
+    def stop_job(self, cfg, t):
+        pid = t["job"]
+        path, body = self.stop_target(cfg, pid)
+        if not path:
+            if pid not in self.retire_jobs(cfg, {pid}, cancelled=True):
+                return False
             with self.cv:
                 self.data["items"].remove(t)
                 self.save()
             return True
         if t.get("sent") != path:
-            # Control endpoints return empty acknowledgements even in video-only installs.
-            req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + path,
-                data=json.dumps(body).encode(), headers={"Content-Type":"application/json"})
-            with urllib.request.urlopen(req, timeout=10) as response:
-                if response.status not in (200, 204):
-                    raise RuntimeError(f"ComfyUI {path} HTTP {response.status}")
+            self.send_stop(cfg, path, body)
             t.update(sent=path, stop=time.time())
         elif time.time() - t["stop"] > 45:
             raise RuntimeError("ComfyUI 尚未确认停止，请重试")
@@ -196,7 +260,7 @@ class Studio:
                         t["error"] = "停止未确认 · " + str(exc)[:150]
                         self.save()
                     return
-            job = next((j for j in s.refresh_jobs(cfg) if j["id"] == t["job"]), None)
+            job = next((j for j in self.refresh_jobs(cfg) if j["id"] == t["job"]), None)
             if job and job["status"] not in ("done","error","interrupted"):
                 time.sleep(2)
                 return

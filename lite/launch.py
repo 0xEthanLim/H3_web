@@ -90,7 +90,7 @@ class LiteHandler(upstream.Handler):
                 if self.headers.get_content_type() != "application/json" or int(self.headers.get("Content-Length",0)) > 1000000:
                     raise ValueError("请求格式或大小不正确")
                 return self.send_json(studio.action(path.split("/")[-1],self.body_json()))
-            except (ValueError,KeyError,TypeError,OSError) as e:
+            except (ValueError,KeyError,TypeError,OSError,RuntimeError) as e:
                 return self.send_json({"error":str(e)},400)
         if path != "/api/jobs/delete":
             return super().do_POST()
@@ -124,6 +124,11 @@ class LiteHandler(upstream.Handler):
 
     def get(self):
         url = urlsplit(self.path)
+        if url.path == "/api/jobs":
+            try:
+                return self.send_json(studio.refresh_jobs(upstream.load_config()))
+            except (KeyError, ValueError, OSError) as e:
+                return self.send_json({"error": str(e)}, 503)
         if url.path.startswith("/api/studio/"):
             try:
                 query = parse_qs(url.query)

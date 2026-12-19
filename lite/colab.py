@@ -75,42 +75,45 @@ def batch_command(state, action):
         return json.load(reply)
 
 
-def check_busy():
+def check_busy(jobs_path):
     def read(port, path):
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/{path}", timeout=5) as r:
             return json.load(r)
 
     def current():
         q = read(8188, "queue")
-        return [row[1] for row in q["queue_running"]], q["queue_pending"]
+        return tuple([row[1] for row in q[key]] for key in ("queue_running", "queue_pending"))
 
     running, pending = current()
     if not running and not pending:
         return
     busy = "原服务继续运行。请在任务页取消等待项，等队列清空后重跑③。"
-    if len(running) != 1 or pending:
+    if len(running) + len(pending) != 1:
         raise UpdateDeferred(busy)
-    pid = running[0]
+    pid = (running or pending)[0]
     def active():
         return [t for t in read(8190, "api/studio/queue")["items"] if t["state"] != "failed"]
 
     items = active()
-    if len(items) != 1 or items[0].get("job") != pid or items[0]["state"] != "running":
+    jobs = json.loads(jobs_path.read_text("utf8")) if jobs_path.is_file() else []
+    known = any(j["id"] == pid and j["status"] in ("queued", "running") for j in jobs)
+    if not known or any(t.get("job") != pid or t["state"] != "running" for t in items):
         raise UpdateDeferred(busy)
-    print(f"当前任务 {pid[:8]} 正在生成。停止会丢失本次进度，已完成作品保留。")
+    print(f"当前任务 {pid[:8]} {'正在生成' if running else '正在排队'}。停止会丢失本次进度，已完成作品保留。")
     if input("输入 STOP 并回车停止当前任务并更新，直接回车保留任务：").strip() != "STOP":
         raise UpdateDeferred("已保留任务，原服务继续运行。完成后请重跑③。")
-    if current() != ([pid], []) or active() != items:
+    if current() != (running, pending) or active() != items:
         raise UpdateDeferred("队列已变化，未发送停止指令。请核对后重跑③。")
-    req = urllib.request.Request("http://127.0.0.1:8188/interrupt",
-        data=json.dumps({"prompt_id":pid}).encode(), headers={"Content-Type":"application/json"})
+    path, body = ("interrupt", {"prompt_id": pid}) if running else ("queue", {"delete": [pid]})
+    req = urllib.request.Request(f"http://127.0.0.1:8188/{path}",
+        data=json.dumps(body).encode(), headers={"Content-Type":"application/json"})
     with urllib.request.urlopen(req, timeout=10) as r:
         if r.status not in (200, 204):
             raise UpdateDeferred("停止未确认，请检查任务页。")
     print("已请求停止，正在等旧服务完成状态同步…")
     for _ in range(60):
         time.sleep(1)
-        if current() == ([], []) and not active():
+        if current() == ([], []):
             return
     raise UpdateDeferred("旧服务尚未空闲，请核对任务页后重跑③。")
 
@@ -164,16 +167,23 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision, wait_f
                     return
             except (KeyError, OSError, ValueError):
                 pass
-        check_busy()
+        check_busy(previous.parent / "jobs.json")
     if alive(state.get("toybox")):
-        for file, active in (("jobs.json", {"queued", "running", "joining"}),
+        for file, active in (("jobs.json", {"joining"}),
                              ("agent_runs.json", {"queued", "planning", "generating"})):
             path = previous.parent / file
             if path.is_file() and any(j.get("status") in active for j in json.loads(path.read_text("utf8"))):
                 raise UpdateDeferred("请打开网页等任务和短片合并结束，再运行③。")
         queue_path = previous.parent / "queue.json"
-        if queue_path.is_file() and any(t["state"] != "failed" for t in json.loads(queue_path.read_text("utf8"))["items"]):
+        if queue_path.is_file() and any(
+                t["state"] not in ("failed", "running") or (t["state"] == "running" and not t.get("job"))
+                for t in json.loads(queue_path.read_text("utf8"))["items"]):
             raise UpdateDeferred("工作台仍有待处理的任务，请完成或取消后重跑③。")
+        if not reuse and alive(state.get("comfy")):
+            # Collect any finished engine history before restarting ComfyUI.
+            jobs_path = previous.parent / "jobs.json"
+            if jobs_path.is_file() and any(j.get("status") in ("queued", "running") for j in json.loads(jobs_path.read_text("utf8"))):
+                raise UpdateDeferred("请等旧服务核对本次生成结果，再重跑③。")
     stop(state.get("toybox"))
     STORAGE["organize"](root)
     if not reuse:
