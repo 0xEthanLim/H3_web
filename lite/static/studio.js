@@ -215,7 +215,7 @@ const Studio = (() => {
     const button=(k,label)=>'<button class="pill small" data-q="'+k+'">'+label+'</button>';
     const html=queue.map(t=>'<div data-queue="'+t.id+'"><b>'+({waiting:"等待",running:"生成中",starting:"提交中",failed:"失败"})[t.state]+' · '+(t.mode==="image"?(t.base==="qwen"?"Noct-Q V4":t.base==="sft"?"MOSS SFT":"Dirty-Moss"):"视频")+'</b> '+esc(t.prompt)+'<small> #'+esc(t.seed)+'</small>'+
       (t.error?'<div class="error">'+esc(t.error)+'</div>':'')+
-      (t.state==="waiting"?button("up","上移")+button("down","下移")+button("cancel","取消"):t.state==="failed"?button("retry","重试")+button("cancel","移除"):"")+'</div>').join("");
+      (t.state==="waiting"?button("up","上移")+button("down","下移")+button("cancel","取消"):t.state==="failed"?button("retry","重试")+button("cancel","移除"):t.stopping?" · 正在停止…":button("stop","停止生成"))+'</div>').join("");
     if(el("queueList").innerHTML!==html) el("queueList").innerHTML=html;
   }
   const model=j=>j.image?(j.advanced?.base==="sft"?"MOSS SFT":({moss:"Dirty-Moss",qwen:"Noct-Q V4",ph3:"P-H3"}[j.engine]||"旧版图片")):"H3";
@@ -347,7 +347,14 @@ const Studio = (() => {
     el("advanced").oninput=e=>{if(e.target.id!=="preset")el("preset").value="manual";};
     el("imgSizeSeg").addEventListener("click",()=>{if(val("preset")==="normal")el("hires").checked=state.imageSize!=="1K";el("refineBox").hidden=!el("hires").checked;});
     el("seed").oninput=()=>{el("strategy").value=val("seed")===""?"random":"fixed";};
-    el("queueList").onclick=guard(async e=>{if(!e.target.dataset.q)return;await call(e.target.dataset.q,{id:e.target.closest("[data-queue]").dataset.queue});await loadJobs();});
+    el("queueList").onclick=guard(async e=>{
+      const action=e.target.dataset.q;
+      if(!action)return;
+      const id=e.target.closest("[data-queue]").dataset.queue;
+      if(action==="stop"&&!confirm("停止这条任务？本次生成进度会丢失，后续任务将继续。"))return;
+      await call(action,{id});
+      await loadJobs();
+    });
     el("recover").onclick=guard(async()=>{const d=await call("draft");if(confirm("用服务端最近保存的草稿替换当前输入？"))await restore(d);});
     document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
     for(const id of ["searchWorks","filterDay","filterModel","filterType"])el(id).oninput=grid;

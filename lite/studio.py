@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 import zipfile
 from pathlib import Path
@@ -91,6 +92,11 @@ class Studio:
                     raise
             items = self.data["items"]
             t = next((t for t in items if t["id"] == b["id"]), None)
+            if action == "stop" and t and t["state"] in ("starting", "running"):
+                t.setdefault("stop", time.time())
+                t.pop("error", None)
+                self.save()
+                return {"ok": True}
             if not t or t["state"] not in ("waiting", "failed"):
                 raise ValueError("任务已开始或已移出队列")
             if action == "cancel":
@@ -115,7 +121,43 @@ class Studio:
             return {"notice": self.notice, "items": [dict(id=t["id"],state=t["state"],
                 base=(t["request"].get("advanced") or {}).get("base"),
                 prompt=t["request"]["prompt"][:60], seed=t["request"]["seed"], mode=t["request"]["mode"],
-                job=t.get("job"), error=t.get("error","")) for t in self.data["items"]]}
+                stopping=bool(t.get("stop")), job=t.get("job"), error=t.get("error","")) for t in self.data["items"]]}
+
+    def stop_job(self, cfg, t):
+        s, pid = self.s, t["job"]
+        q = s.comfy(cfg, "/queue", timeout=10)
+        if any(row[1] == pid for row in q["queue_running"]):
+            path, body = "/interrupt", {"prompt_id": pid}
+        elif any(row[1] == pid for row in q["queue_pending"]):
+            path, body = "/queue", {"delete": [pid]}
+        else:
+            # Serialize against browser refresh and preserve a concurrent success.
+            with s.REFRESH_LOCK:
+                entry = s.history_entry(cfg, pid)
+                if entry and entry["status"].get("status_str") != "error":
+                    return False
+                with s.lock:
+                    jobs = s.load_json(s.JOBS_PATH, [])
+                    for job in jobs:
+                        if job["id"] == pid and job["status"] in ("queued","running","error"):
+                            job.update(status="interrupted", finished=time.time(), error="")
+                    s.save_json(s.JOBS_PATH, jobs)
+            with self.cv:
+                self.data["items"].remove(t)
+                self.save()
+            return True
+        if t.get("sent") != path:
+            # Control endpoints return empty acknowledgements even in video-only installs.
+            req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + path,
+                data=json.dumps(body).encode(), headers={"Content-Type":"application/json"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                if response.status not in (200, 204):
+                    raise RuntimeError(f"ComfyUI {path} HTTP {response.status}")
+            t.update(sent=path, stop=time.time())
+        elif time.time() - t["stop"] > 45:
+            raise RuntimeError("ComfyUI 尚未确认停止，请重试")
+        time.sleep(1)
+        return True
 
     def run(self):
         while True:
@@ -140,8 +182,19 @@ class Studio:
                 return
         cfg = s.load_config()
         if t["state"] == "running":
+            if t.get("stop"):
+                try:
+                    if self.stop_job(cfg, t):
+                        return
+                except Exception as exc:
+                    with self.cv:
+                        t.pop("stop", None)
+                        t.pop("sent", None)
+                        t["error"] = "停止未确认 · " + str(exc)[:150]
+                        self.save()
+                    return
             job = next((j for j in s.refresh_jobs(cfg) if j["id"] == t["job"]), None)
-            if job and job["status"] not in ("done","error"):
+            if job and job["status"] not in ("done","error","interrupted"):
                 time.sleep(2)
                 return
             with self.cv:
