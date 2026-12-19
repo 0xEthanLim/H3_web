@@ -2,6 +2,8 @@
 import re
 import threading
 import hashlib
+import json
+import urllib.request
 from pathlib import Path
 
 
@@ -202,6 +204,21 @@ def check_image_wiring(entry, refs):
 def install(server):
     if getattr(server, "_lite_moss", False):
         return
+    original_comfy = server.comfy
+
+    def comfy(cfg, path, payload=None, timeout=60):
+        if path != "/free" or payload is None:
+            return original_comfy(cfg, path, payload, timeout)
+        # ComfyUI acknowledges this command with an empty HTTP 200.
+        req = urllib.request.Request(cfg["comfy_url"].rstrip("/") + path,
+            data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            if response.status not in (200, 204):
+                raise RuntimeError(f"ComfyUI /free 返回 HTTP {response.status}")
+            raw = response.read().strip()
+            return json.loads(raw) if raw else {}
+
+    server.comfy = comfy
     original_graph = server.image_graph
     original_check = server.check_image_wiring
 
