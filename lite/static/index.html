@@ -2,10 +2,11 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>H3 Toybox Lite · 轻量增强版</title>
 <link rel="icon" href="static/img/mascot.png">
 <link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="static/studio.css">
 </head>
 <body>
 <header class="topbar">
@@ -15,12 +16,12 @@
     <small>Lite · 轻量增强版</small>
   </div>
   <div class="topbar-right">
-    <span id="comfyStatus" class="pill status">连接中…</span>
+    <button class="pill yellow" id="openWorks">作品图库</button><span id="comfyStatus" class="pill status">连接中…</span>
     <button id="openSettings" class="pill">⚙ 设置</button>
   </div>
 </header>
 
-<main class="layout">
+<div id="offline" hidden role="status"></div><main class="layout">
   <!-- 素材库 -->
   <section class="panel library">
     <div class="panel-head">
@@ -70,6 +71,7 @@
       </div>
     </div>
 
+    <div class="studioLine"><button class="pill small" id="expandText">展开编辑</button><span id="saved" class="hint"></span><button id="recover" class="pill small">恢复草稿</button></div>
     <div class="editor-wrap">
       <div id="editorBackdrop" class="editor-backdrop" aria-hidden="true"></div>
       <textarea id="prompt" class="editor" spellcheck="false"></textarea>
@@ -123,6 +125,22 @@
         <label>Seed（空白＝随机）</label>
         <input id="seed" type="number" placeholder="随机">
       </div>
+      <div class="opt" data-only="video image"><label>生成数量</label><select id="batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></div>
+      <div class="opt" data-only="video image"><label>种子模式</label><select id="strategy"><option value="random">每次随机</option><option value="fixed">固定种子</option><option value="increment">逐次递增</option></select></div>
+      <div class="opt wide" data-only="image">
+        <details id="advanced"><summary>高级采样设置 · Dirty-Moss</summary>
+          <div class="tune">
+            <label>画质预设<select id="preset"><option value="normal">均衡</option><option value="quick">快速</option><option value="fine">高质量</option><option value="manual">自定义</option></select></label>
+            <label>采样步数<input id="aSteps" type="number" min="1" max="80"></label>
+            <label>CFG<input id="aCfg" type="number" min="1" max="12" step="0.1"></label>
+            <label>采样器<select id="sampler"><option>euler</option><option>er_sde</option><option>dpmpp_2m</option></select></label>
+            <label>调度器<select id="scheduler"><option>normal</option><option>simple</option><option>karras</option></select></label>
+            <label id="strengthBox">编辑 LoRA 权重<input id="strength" type="number" min="0.1" max="2" step="0.05"></label>
+            <label id="hiresBox"><input id="hires" type="checkbox"> 高清二次重绘</label>
+            <label class="wide">负面提示词<textarea rows="3" id="negative" maxlength="3000"></textarea></label>
+          </div><button class="pill small" id="defaults">恢复模型默认参数</button>
+        </details>
+      </div>
     </div>
 
     <div id="projPane" hidden>
@@ -160,10 +178,30 @@
   <!-- 结果 -->
   <section class="panel results">
     <div class="panel-head"><h2><span class="dot blue"></span>生成结果</h2></div>
+    <section id="queuePanel" hidden><strong id="queueTitle"></strong><div id="queueList"></div></section>
     <div id="jobList" class="job-list"></div>
   </section>
 </main>
 
+<nav id="dock"><button data-pane="compose" class="on">创作</button><button data-pane="results">任务 <span id="pending"></span></button><button data-pane="works">作品</button><button data-pane="library">素材</button><button data-pane="settings">设置</button></nav>
+<dialog id="writer"><div class="studioLine"><strong>编辑提示词</strong><button class="pill blue" id="applyText">完成</button></div><textarea id="largeText"></textarea></dialog>
+<dialog id="works">
+  <div class="studioLine"><h2>作品图库 <small id="total"></small></h2><button class="pill" data-close>关闭</button></div>
+  <div class="filters"><input type="search" placeholder="搜索提示词或种子" id="searchWorks">
+    <select id="filterType"><option value="">全部类型</option><option value="image">图片</option><option value="video">视频</option><option value="star">仅收藏</option></select>
+    <select id="filterModel"><option value="">全部模型</option></select><input type="date" id="filterDay" aria-label="日期">
+  </div>
+  <div class="studioLine bulk"><button class="pill small" id="pickAll">全选</button><span id="picked"></span><button class="pill small" data-bulk="star">收藏</button><button class="pill small" data-bulk="zip">打包下载</button><button class="pill small" data-bulk="lib">加入素材库</button><button class="pill small danger" data-bulk="delete">删除</button></div>
+  <div id="wall"><div id="tiles"></div></div>
+</dialog>
+<dialog id="viewer">
+  <div class="studioLine"><button class="pill" id="prevWork">上一件</button><b id="position"></b><button class="pill" id="nextWork">下一件</button><button class="pill" data-close>关闭</button></div>
+  <div id="stage"></div><div id="comparison" hidden>
+    <div class="studioLine"><button class="pill small" data-show="split">滑动对比</button><button class="pill small" data-show="side">并排</button><button class="pill small" data-show="before">原图</button><button class="pill small" data-show="after">成品</button></div>
+    <input type="range" id="split" min="0" max="100" value="50" aria-label="原图可见比例"><div id="similar"></div>
+  </div>
+  <div id="workInfo"></div><div class="studioLine" id="workActions"></div>
+</dialog>
 <!-- 设置 -->
 <dialog id="settings">
   <form method="dialog" class="settings-form">
@@ -226,6 +264,15 @@
 </dialog>
 
 <div id="toast" class="toast" hidden></div>
+<script>
+window.addEventListener("error",function(e){
+ if(!e.message && e.target.tagName!=="SCRIPT") return;
+ const box=document.getElementById("offline");
+ box.hidden=false;
+ box.textContent="界面加载异常，请刷新网页。"+(e.message||"脚本未加载");
+},true);
+</script>
+<script src="static/studio.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>

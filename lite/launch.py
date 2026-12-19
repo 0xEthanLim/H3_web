@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from media_graph import send_media
 import storage_graph
+import threading
+from studio import Studio
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path.cwd()))
@@ -17,9 +19,10 @@ if os.environ.get("H3_LITE_MOSS") == "1":
     install(upstream)
 
 storage_graph.install(upstream)
+studio = Studio(upstream)
 
 MESSAGES = json.loads((HERE / "zh_cn.json").read_text(encoding="utf-8"))
-PAGES = {"/": "index.html", "/static/index.html": "index.html",
+PAGES = {"/static/studio.js":"studio.js", "/static/studio.css":"studio.css","/": "index.html", "/static/index.html": "index.html",
          "/static/app.js": "app.js", "/static/style.css": "style.css"}
 
 
@@ -56,7 +59,15 @@ def media_path(job_id, kind):
 
 class LiteHandler(upstream.Handler):
     def do_POST(self):
-        if urlsplit(self.path).path != "/api/jobs/delete":
+        path = urlsplit(self.path).path
+        if path.startswith("/api/studio/"):
+            try:
+                if self.headers.get_content_type() != "application/json" or int(self.headers.get("Content-Length",0)) > 1000000:
+                    raise ValueError("请求格式或大小不正确")
+                return self.send_json(studio.action(path.split("/")[-1],self.body_json()))
+            except (ValueError,KeyError,TypeError,OSError) as e:
+                return self.send_json({"error":str(e)},400)
+        if path != "/api/jobs/delete":
             return super().do_POST()
         try:
             if self.headers.get_content_type() != "application/json":
@@ -82,6 +93,20 @@ class LiteHandler(upstream.Handler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.startswith("/api/studio/"):
+            try:
+                query = parse_qs(url.query)
+                if url.path.endswith("/queue"):
+                    return self.send_json(studio.snapshot())
+                if url.path.endswith("/compare"):
+                    return self.send_json(studio.compare(query["id"][0]))
+                if url.path.endswith("/draft"):
+                    return self.send_json(upstream.load_json(upstream.DATA / "draft.json", {}))
+                if url.path.endswith("/zip"):
+                    return studio.archive(self, query.get("id",[]))
+                return self.send_error(404)
+            except (KeyError,ValueError,OSError,AttributeError) as e:
+                return self.send_json({"error":str(e)},400)
         if url.path in PAGES:
             return self.send_file(HERE / "static" / PAGES[url.path])
         if url.path == "/api/jobs/media":
@@ -102,6 +127,7 @@ def main():
     upstream.restore_inputs(upstream.load_config())
     with upstream.ThreadingHTTPServer(("127.0.0.1", upstream.PORT), LiteHandler) as httpd:
         upstream.MONITOR.start()
+        threading.Thread(target=studio.run,daemon=True).start()
         print("H3 Toybox Lite 已启动", flush=True)
         httpd.serve_forever()
 

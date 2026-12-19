@@ -29,9 +29,25 @@ def node(kind, **inputs):
     return {"class_type": kind, "inputs": inputs}
 
 
+def options(req):
+    edit = bool(req.get("tray"))
+    a = req.get("advanced") or {}
+    v = dict(steps=int(a.get("steps",30 if edit else 25)), cfg=float(a.get("cfg",4 if edit else 2)),
+             strength=float(a.get("strength",1)), negative=str(a.get("negative",NEGATIVE)),
+             sampler=a.get("sampler","euler" if edit else "er_sde"),
+             scheduler=a.get("scheduler","normal" if edit else "simple"),
+             hires=not edit and bool(a.get("hires",req.get("image_size","1K")!="1K")))
+    if not (1 <= v["steps"] <= 80 and 1 <= v["cfg"] <= 12 and 0.1 <= v["strength"] <= 2
+            and len(v["negative"]) <= 3000 and v["sampler"] in ("er_sde","euler","dpmpp_2m")
+            and v["scheduler"] in ("normal","simple","karras")):
+        raise ValueError("采样参数超出范围")
+    return v
+
+
 def image_graph(cfg, prompt, w, h, refs, seed):
     """Retain the upstream job tracker IDs and the output directory used by Lite."""
     im = cfg["image"]
+    a = im.get("advanced") or options({"tray":refs,"image_size":"1K" if max(w,h)<=1024 else "2K"})
     if len(refs) > MAX_REFS:
         raise ValueError("Dirty-Moss 最多支持 4 张参考图")
     g = {
@@ -45,7 +61,7 @@ def image_graph(cfg, prompt, w, h, refs, seed):
     samples = ["isamp", 0]
     if refs:
         # Comfy-Org image_moss_image_edit uses zero-based autogrow sockets on BOTH branches.
-        g["ilo"] = node("LoraLoaderModelOnly", model=["iu", 0], lora_name=im["edit_lora"], strength_model=1.0)
+        g["ilo"] = node("LoraLoaderModelOnly", model=["iu", 0], lora_name=im["edit_lora"], strength_model=a["strength"])
         g["im"] = node("SkipLayerGuidanceDiTSimple", model=["ilo", 0], double_layers="",
                        single_layers="22", start_percent=0.0, end_percent=1.0)
         inputs = dict(clip=["il", 0], vae=["iv", 0], edit_format="Moss-Image-Edit", image_strength=1.0)
@@ -57,16 +73,16 @@ def image_graph(cfg, prompt, w, h, refs, seed):
             inputs[f"images.image_{i}"] = [f"isc{i}", 0]
         prompt = re.sub(r"<image(\d+)>", r"Picture \1", prompt, flags=re.I)
         g["ienc"] = node("TextEncodeMOSSImageEdit", prompt=prompt, **inputs)
-        g["ineg"] = node("TextEncodeMOSSImageEdit", prompt=NEGATIVE, **inputs)
+        g["ineg"] = node("TextEncodeMOSSImageEdit", prompt=a["negative"], **inputs)
         g["isamp"] = node("KSampler", **sampler, latent_image=["ie", 0], steps=im["edit_steps"],
-                          cfg=im["edit_cfg"], sampler_name="euler", scheduler="normal", denoise=1.0)
+                          cfg=im["edit_cfg"], sampler_name=a["sampler"], scheduler=a["scheduler"], denoise=1.0)
     else:
         g["im"] = node("ModelSamplingAuraFlow", model=["iu", 0], shift=5.0)
         g["ienc"] = node("CLIPTextEncode", clip=["il", 0], text=prompt)
-        g["ineg"] = node("CLIPTextEncode", clip=["il", 0], text=NEGATIVE)
-        sampler.update(cfg=im["cfg"], sampler_name="er_sde", scheduler="simple")
+        g["ineg"] = node("CLIPTextEncode", clip=["il", 0], text=a["negative"])
+        sampler.update(cfg=im["cfg"], sampler_name=a["sampler"], scheduler=a["scheduler"])
         g["isamp"] = node("KSampler", **sampler, latent_image=["ie", 0], steps=im["steps"], denoise=1.0)
-        if max(w, h) > 1024:
+        if a["hires"]:
             # Keep the requested size as the final output, even for a non-square aspect.
             def first(px):
                 return max(32, round(px / 1.5 / 32) * 32)
@@ -136,8 +152,9 @@ def install(server):
         return server.MENTION_RE.sub(mention, text), refs
 
     def generate_image(cfg, req):
-        if req.get("tray"):
-            cfg = dict(cfg, image=dict(cfg["image"], steps=cfg["image"]["edit_steps"]))
+        a = options(req)
+        cfg = dict(cfg, image=dict(cfg["image"], steps=a["steps"], edit_steps=a["steps"],
+                                  cfg=a["cfg"], edit_cfg=a["cfg"], advanced=a))
         return generate(cfg, req)
 
     def queue_with_release(cfg, wf):

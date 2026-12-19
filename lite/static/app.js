@@ -33,6 +33,7 @@ const state = {
 async function api(path, body, raw) {
   const opt = body === undefined ? {} : raw ? { method: "POST", body, headers: raw } :
     { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
+  if ((body === undefined || path.startsWith("api/studio/")) && AbortSignal.timeout) opt.signal = AbortSignal.timeout(30000);
   const r = await fetch(path, opt);
   const data = await r.json();
   if (!r.ok || data.error) throw new Error(data.error || r.statusText);
@@ -198,6 +199,7 @@ function trayLabels() {
 }
 
 function renderTray() {
+  Studio.tune();
   const items = trayLabels();
   $("#tray").innerHTML = items.length ? items.map((t, i) => {
     const a = t.asset;
@@ -332,6 +334,7 @@ function setMode(mode) {
   if (!state.busy) $("#btnGenerate").textContent = isImage ? "🖼 生成图片" : "🎬 生成视频";
   if (state.config) checkRewriter();
   $("#prompt").placeholder = PLACEHOLDER[mode];
+  Studio.tune();
   $("#extendNote").hidden = !(mode === "ref" && state.tray.some(t => t.extend));
   syncLibraryStates();
   renderHighlight();
@@ -514,7 +517,8 @@ async function doRewrite() {
   }
 }
 
-async function doGenerate() {
+async function doGenerate(single = false) {
+  if (state.busy) return;
   try {
     const body = validate();
     if ($("#useRewrite").checked) {
@@ -522,8 +526,7 @@ async function doGenerate() {
         ? $("#rewriteText").value : await doRewrite();
     }
     setBusy(true, "送出中…");
-    await api("api/generate", body);
-    toast("丢进玩具箱了！🎁");
+    await Studio.submit(body, single === true);
     await loadJobs();
   } catch (e) {
     toast(e.message, true);
@@ -582,8 +585,8 @@ let jobsRequest = 0;
 async function loadJobs() {
   const request = ++jobsRequest;
   let jobs;
-  try { jobs = await api("api/jobs"); }
-  catch (e) { if (request === jobsRequest) schedulePoll(true); return; }
+  try { jobs = await api("api/jobs"); await Studio.poll(); }
+  catch (e) { if (request === jobsRequest) { Studio.offline(e); schedulePoll(true); } return; }
   if (request !== jobsRequest) return;
   state.cheer = state.cheer || new Set();
   for (const j of jobs) {
@@ -595,8 +598,9 @@ async function loadJobs() {
     state.seenStatus[j.id] = j.status;
   }
   state.jobs = jobs;
+  Studio.sync();
   renderJobs();
-  schedulePoll(jobs.some(j => ["queued", "running", "joining"].includes(j.status)));
+  schedulePoll(Studio.active || jobs.some(j => ["queued", "running", "joining"].includes(j.status)));
 }
 
 function renderJobs() {
@@ -615,6 +619,8 @@ function renderJobs() {
       <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
       ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
       <div class="jactions">
+        ${j.status==="done" && (j.image||j.video||j.full_video) ? '<button class="pill small yellow" data-act="view">'+(j.image && j.refs?.length ? "对比原图" : "查看作品")+'</button>' : ""}
+        ${j.status==="error" ? '<button class="pill small" data-act="retry">重试</button>' : ""}
         <button class="pill small" data-act="reuse">加载设置</button>
         <button class="pill small" data-act="copy">复制提示词</button>
         ${j.status === "done" && hasJobMedia(j, "image") ? `<button class="pill small blue" data-act="tovideo" title="把这张图当首帧，直接生成视频">🎬 变成视频</button>` : ""}
@@ -684,13 +690,14 @@ function reuseJob(job) {
   state.tray = (job.tray || []).filter(t => assetById(t.id));
   state.first = job.first_id && assetById(job.first_id) ? job.first_id : null;
   state.last = job.last_id && assetById(job.last_id) ? job.last_id : null;
-  state.aspect = job.aspect; state.resolution = job.resolution; state.intensity = job.intensity;
-  $("#seconds").value = job.seconds; $("#secondsVal").textContent = job.seconds;
+  state.aspect = job.aspect || "auto"; state.resolution = job.resolution || "720P"; state.intensity = job.intensity || "off";
+  $("#seconds").value = job.seconds || 10; $("#secondsVal").textContent = job.seconds || 10;
   $("#skill").value = job.skill || "";
-  $("#seed").value = job.seed;
+  $("#seed").value = job.seed ?? "";
+  Studio.reuse(job);
   syncSegs();
   renderTray(); renderSlots(); renderLibrary();
-  $("#rewriteText").value = job.final_prompt;
+  $("#rewriteText").value = job.final_prompt || job.prompt;
   $("#rewriteBox").hidden = false;
   state.rewriteSig = signature();
   markStale();
@@ -712,7 +719,7 @@ async function imageToVideo(job) {
   // the rewrite switch is off in the picture tab (local provider); wait until it is restored for video,
   // otherwise this clip goes out with the raw Chinese description and H3 reads it aloud / burns subtitles
   await checkRewriter();
-  await doGenerate();
+  await doGenerate(true);
 }
 
 // ------------------------------------------------------------ 🤖 短片助手
@@ -794,11 +801,13 @@ async function checkRewriter() {
   // pictures are rewritten with the image model spec, which only remote providers run (the local 9B is H3-only)
   const imageLocal = state.mode === "image" && (rw.provider || "local") === "local";
   let ok = !imageLocal && rw.provider && rw.provider !== "local";
+  const modeAtCheck = state.mode;
   if (!ok && !imageLocal) {
     let models = [];
     try { models = await getModels(); } catch (e) { return; }
     ok = models.includes(rw.model);
   }
+  if(modeAtCheck !== state.mode) return;
   const sw = $("#useRewrite");
   if (!ok) sw.checked = false;
   else if (sw.disabled) sw.checked = true;
@@ -1111,6 +1120,8 @@ function bind() {
     if (e.target.dataset.tab) { state.videoTab[job.id] = e.target.dataset.tab; renderJobs(); return; }
     const act = e.target.dataset.act;
     try {
+      if (act === "view") Studio.view(job.id);
+      if (act === "retry") await Studio.retry(job);
       if (act === "reuse") reuseJob(job);
       if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt); toast("已复制"); }
       if (act === "tolib") {
@@ -1137,13 +1148,13 @@ function bind() {
 
 (async function init() {
   bind();
+  Studio.bind();
   setMode("ref");
   document.querySelector(".proj-tab").hidden = !IN_CREATIVEBOX;
   if (IN_CREATIVEBOX && location.hash === "#projects") setTop("projects");
   try {
-    await loadConfig();
-    await loadLibrary();
-  } catch (e) { toast(e.message, true); }
+    await Studio.init();
+  } catch (e) { Studio.offline(e); }
   loadJobs();
   checkComfy();
   setInterval(checkComfy, 30000);

@@ -120,6 +120,9 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
             path = previous.parent / file
             if path.is_file() and any(j.get("status") in active for j in json.loads(path.read_text("utf8"))):
                 raise RuntimeError("请打开网页等任务和短片合并结束，再运行③。")
+        queue_path = previous.parent / "queue.json"
+        if queue_path.is_file() and any(t["state"] != "failed" for t in json.loads(queue_path.read_text("utf8"))["items"]):
+            raise RuntimeError("工作台仍有待处理的任务，请完成或取消后重跑③。")
     stop(state.get("toybox"))
     STORAGE["organize"](root)
     if not reuse:
