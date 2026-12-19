@@ -19,6 +19,19 @@ WEIGHTS = {
     "vae/" + VAE: (336211292, "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
     "loras/" + EDIT: (297382216, "17a48b8c605dcffdedb92a2b887d18cf316505be90802717669fb6556098dcdf"),
 }
+Q_UNET = "NoctQ_V4_int8_convrot.safetensors"
+Q_CLIP = "qwen3vl_8b_int8_convrot.safetensors"
+Q_VAE = "qwen_image_2.1_vae_bf16.safetensors"
+Q_REPO = "Comfy-Org/Qwen-Image-2.1"
+Q_REV = "aacf31a6d48e707f352ecba714cee0680da3479b"
+Q_FILES = {
+    "diffusion_models/"+Q_UNET: ("Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1", Q_UNET,
+        "a81b9af51120a78e285e57906f2250a2a02080e9", 7256784368, "4d92d5538253ab36e6a73b056cce5f697950f4303cb9e6686a3198d0ea13f9e8"),
+    "text_encoders/"+Q_CLIP: (Q_REPO, "text_encoders/"+Q_CLIP, Q_REV, 9350798360,
+        "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f"),
+    "vae/"+Q_VAE: (Q_REPO, "vae/"+Q_VAE, Q_REV, 675509688,
+        "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9"),
+}
 MAX_REFS = 4
 NEGATIVE = "worst quality, bad anatomy, watermark, jpeg artifact, extra fingers, bad hands, fused limbs"
 
@@ -36,21 +49,24 @@ def node(kind, **inputs):
 def options(req):
     edit = bool(req.get("tray"))
     a = req.get("advanced") or {}
+    if not edit and (a.get("base") in ("qwen","pair","sft") or a.get("mask")):
+        raise ValueError("编辑任务缺少参考图，请重新添加")
+    qwen = edit and a.get("base","qwen") == "qwen"
     denoise = float(a.get("denoise", 1)) if edit else 1.0
     if denoise not in (0.55, 0.78, 1.0):
         raise ValueError("请选择有效的重绘幅度")
-    v = dict(steps=int(a.get("steps",30 if edit else 25)), cfg=float(a.get("cfg",4 if edit else 2)),
-             strength=float(a.get("strength",1)), negative=str(a.get("negative",NEGATIVE)),
+    v = dict(steps=int(a.get("steps",30 if edit and not qwen else 25)), cfg=float(a.get("cfg",1 if qwen else 4 if edit else 2)),
+             strength=float(a.get("strength",1)), negative=str(a.get("negative","" if qwen else NEGATIVE)),
              sampler=a.get("sampler","euler" if edit else "er_sde"),
-             scheduler=a.get("scheduler","normal" if edit else "simple"),
+             scheduler=a.get("scheduler","normal" if edit and not qwen else "simple"),
              hires=not edit and bool(a.get("hires",req.get("image_size","1K")!="1K")))
     if not (1 <= v["steps"] <= 80 and 1 <= v["cfg"] <= 12 and 0.1 <= v["strength"] <= 2
             and len(v["negative"]) <= 3000 and v["sampler"] in ("er_sde","euler","dpmpp_2m")
             and v["scheduler"] in ("normal","simple","karras")):
         raise ValueError("采样参数超出范围")
-    base = a.get("base", "dirty") if edit else "dirty"
+    base = a.get("base", "qwen") if edit else "dirty"
     refine = float(a.get("refine", .15))
-    if base not in ("dirty", "sft", "pair") or not .05 <= refine <= .5:
+    if base not in ("dirty", "sft", "pair", "qwen") or not .05 <= refine <= .5:
         raise ValueError("请检查编辑底模或高清重绘参数")
     mask = a.get("mask") if edit else None
     if mask:
@@ -82,12 +98,27 @@ def mask_file(folder, lines, w, h):
     return path.name
 
 
+def prepare_canvas(g, cfg, a, w, h, source):
+    denoise = a["denoise"]
+    if denoise < 1 or a.get("mask"):
+        g["ibase"] = node("ImageScale", image=[source, 0], upscale_method="lanczos",
+                          width=w, height=h, crop="disabled" if a.get("mask") else "center")
+        g["ie"] = node("VAEEncode", pixels=["ibase", 0], vae=["iv", 0])
+    if a.get("mask"):
+        name = mask_file(cfg["comfy_input_dir"], a["mask"]["lines"], w, h)
+        g["imask"] = node("LoadImageMask", image=name, channel="red")
+        g["inoisemask"] = node("SetLatentNoiseMask", samples=["ie",0], mask=["imask",0])
+        g["isave"]["inputs"]["images"] = ["iblend",0]
+        g["iblend"] = node("ImageCompositeMasked", destination=["ibase",0], source=["id",0],
+                           mask=["imask",0], x=0, y=0, resize_source=False)
+
+
 def image_graph(cfg, prompt, w, h, refs, seed):
     """Retain the upstream job tracker IDs and the output directory used by Lite."""
     im = cfg["image"]
     a = im.get("advanced") or options({"tray":refs,"image_size":"1K" if max(w,h)<=1024 else "2K"})
     if len(refs) > MAX_REFS:
-        raise ValueError("Dirty-Moss 最多支持 4 张参考图")
+        raise ValueError("图片编辑最多支持 4 张参考图")
     g = {
         "iu": node("UNETLoader", unet_name=im["unet"], weight_dtype="default"),
         "il": node("CLIPLoader", clip_name=im["clip"], type="moss_image", device="default"),
@@ -117,17 +148,7 @@ def image_graph(cfg, prompt, w, h, refs, seed):
         g["ienc"] = node("TextEncodeMOSSImageEdit", prompt=prompt, **inputs)
         g["ineg"] = node("TextEncodeMOSSImageEdit", prompt=a["negative"], **inputs)
         denoise = a.get("denoise", 1.0)
-        if denoise < 1 or a.get("mask"):
-            g["ibase"] = node("ImageScale", image=["ir0", 0], upscale_method="lanczos",
-                              width=w, height=h, crop="disabled" if a.get("mask") else "center")
-            g["ie"] = node("VAEEncode", pixels=["ibase", 0], vae=["iv", 0])
-        if a.get("mask"):
-            name = mask_file(cfg["comfy_input_dir"], a["mask"]["lines"], w, h)
-            g["imask"] = node("LoadImageMask", image=name, channel="red")
-            g["inoisemask"] = node("SetLatentNoiseMask", samples=["ie",0], mask=["imask",0])
-            g["isave"]["inputs"]["images"] = ["iblend",0]
-            g["iblend"] = node("ImageCompositeMasked", destination=["ibase",0], source=["id",0],
-                               mask=["imask",0], x=0, y=0, resize_source=False)
+        prepare_canvas(g, cfg, a, w, h, "ir0")
         g["isamp"] = node("KSampler", **sampler, latent_image=["inoisemask" if a.get("mask") else "ie", 0], steps=im["edit_steps"],
                           cfg=im["edit_cfg"], sampler_name=a["sampler"], scheduler=a["scheduler"], denoise=denoise)
     else:
@@ -181,6 +202,38 @@ def check_image_wiring(entry, refs):
 def install(server):
     if getattr(server, "_lite_moss", False):
         return
+    original_graph = server.image_graph
+    original_check = server.check_image_wiring
+
+    def route(cfg, prompt, w, h, refs, seed):
+        im = cfg["image"]
+        if im.get("engine") != "qwen":
+            return image_graph(cfg,prompt,w,h,refs,seed)
+        if not refs:
+            raise ValueError("Qwen 编辑缺少首图")
+        a = im["advanced"]
+        def tag(m):
+            n = int(m.group(1))
+            if not 1 <= n <= len(refs):
+                raise ValueError("提示词引用了不存在的图片")
+            return f"<image{n}>" if len(refs)>1 else "图片"
+        prompt = re.sub(r"(?:Picture\s+|<image)(\d+)>?", tag, prompt, flags=re.I)
+        g = original_graph(cfg,prompt,w,h,refs,seed)
+        g["ienc"]["inputs"]["negative_prompt"] = a["negative"]
+        prepare_canvas(g,cfg,a,w,h,"ir1")
+        g["isamp"]["inputs"].update(sampler_name=a["sampler"],scheduler=a["scheduler"],
+            denoise=a["denoise"],latent_image=["inoisemask" if a["mask"] else "ie",0])
+        error = original_check({"prompt":[None,None,g]},refs)
+        if error:
+            raise ValueError(error)
+        return g
+
+    def check(entry, refs):
+        ran = (entry.get("prompt") or [None,None,{}])[2]
+        if ran.get("ienc",{}).get("class_type")=="TextEncodeQwenImage21":
+            return original_check(entry,refs)
+        return check_image_wiring(entry,refs)
+
     generate = server.generate_image
     queue = server.queue_prompt
     lock = threading.Lock()
@@ -196,7 +249,7 @@ def install(server):
                 raise ValueError("请从参考栏移除失效素材、视频和音频，再编辑图片。")
             refs.append(item)
         if len(refs) > MAX_REFS:
-            raise ValueError("Dirty-Moss 最多支持 4 张参考图")
+            raise ValueError("图片编辑最多支持 4 张参考图")
 
         def mention(m):
             n = int(m.group(2))
@@ -210,6 +263,8 @@ def install(server):
         a = options(req)
         cfg = dict(cfg, image=dict(cfg["image"], steps=a["steps"], edit_steps=a["steps"],
                                   cfg=a["cfg"], edit_cfg=a["cfg"], advanced=a))
+        if a["base"] == "qwen":
+            cfg["image"].update(engine="qwen",unet=Q_UNET,clip=Q_CLIP,vae=Q_VAE)
         return generate(cfg, req)
 
     def queue_with_release(cfg, wf):
@@ -225,8 +280,8 @@ def install(server):
             return result
 
     server.image_refs = image_refs
-    server.image_graph = image_graph
+    server.image_graph = route
     server.generate_image = generate_image
-    server.check_image_wiring = check_image_wiring
+    server.check_image_wiring = check
     server.queue_prompt = queue_with_release
     server._lite_moss = True

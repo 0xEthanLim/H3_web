@@ -90,7 +90,7 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     if installed:
         if weights != MOSS_GRAPH["WEIGHTS"]:
             raise RuntimeError("Dirty-Moss 下载清单已更新，请重跑②③。")
-        for key, meta in weights.items():
+        for key, meta in {**weights, **{k:v[3:] for k,v in MOSS_GRAPH["Q_FILES"].items()}}.items():
             path = COMFY / "models" / key
             if not path.is_file() or path.stat().st_size != meta[0]:
                 raise RuntimeError(f"请重跑②补齐 {key}")
@@ -136,7 +136,7 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     else:
         print("已沿用运行中的 ComfyUI。")
     if installed:
-        for node in ("TextEncodeMOSSImageEdit", "EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple",
+        for node in ("TextEncodeQwenImage21", "QwenImage21Cache", "TextEncodeMOSSImageEdit", "EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple",
                      "ImageScaleToTotalPixels", "LoraLoaderModelOnly", "ModelSamplingAuraFlow", "CLIPLoader"):
             with urllib.request.urlopen("http://127.0.0.1:8188/object_info/"+node, timeout=30) as r:
                 info = json.load(r).get(node, {})
@@ -149,7 +149,7 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     spawn(state, "toybox", [str(ROOT / "launch.py")], APP, "http://127.0.0.1:8190/api/config",
           H3_LITE_MOSS="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
     state["app_signature"] = app_signature
-    print("已启用 H3 视频和音频。", "已启用 Dirty-Moss · 文生图 / 单图编辑 / 多图编辑（最多 4 张）。" if installed else "未安装图片模型，已隐藏图片页。")
+    print("已启用 H3 视频和音频。", "已启用 Dirty-Moss 文生图 / Qwen Noct-Q V4 图生图（最多 4 张）。" if installed else "未安装图片模型，已隐藏图片页。")
     print("作品目录", output_root, "｜素材库", root / STORAGE["LIBRARY"])
     if not drive_enabled:
         print("⚠️ 当前使用临时存储，请在运行环境释放前下载原片。")
@@ -193,7 +193,7 @@ def start(state, drive_enabled, save_keys, installed, weights, revision, public,
         print("启动异常，自动诊断")
         status(state)
         if installed:
-            for key, meta in weights.items():
+            for key, meta in {**weights, **{k:v[3:] for k,v in MOSS_GRAPH["Q_FILES"].items()}}.items():
                 path = COMFY / "models" / key
                 if not path.is_file() or path.stat().st_size != meta[0]:
                     print("缺少或大小异常", key)

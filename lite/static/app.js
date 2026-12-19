@@ -16,7 +16,7 @@ const PLACEHOLDER = {
 const TASK_NAME = { Ref2VA: "参考", T2VA: "纯文字", I2VA: "首帧", FL2VA: "首尾帧", L2VA: "尾帧", T2I: "文生图", Edit: "参考生图" };
 const REF_HINT = {
   ref: "在素材库按「＋参考」加入，再用 <b>@</b> 标记；视频可以切成「延伸」",
-  image: "Dirty-Moss · 无图时文生图，1 张时编辑，2–4 张时以第一张为底图。按顺序使用全部图片，可用 <b>@图片2</b> 指定参考。",
+  image: "Dirty-Moss 文生图 · 添加参考图默认使用 Qwen Noct-Q V4，1 张时编辑，2–4 张时以第一张为底图。按顺序使用全部图片，可用 <b>@图片2</b> 指定参考。",
   agent: "角色、场景的参考图（照顺序叫 图片1、图片2…），规划模型会决定每一段用哪几张",
 };
 // tray-using modes that only take pictures
@@ -466,7 +466,9 @@ function setBusy(busy, label) {
 function validate() {
   const body = requestBody();
   if (!body.prompt.trim()) throw new Error("请先写一段描述");
-  if (body.mode === "image" && body.tray.length > 4) throw new Error("Dirty-Moss 最多支持 4 张参考图，请移除多余的图片");
+  if (body.mode === "image" && body.tray.length !== state.tray.length)
+    throw new Error("参考栏含失效素材或非图片，请移除后重新添加，已取消生成");
+  if (body.mode === "image" && body.tray.length > 4) throw new Error("图片编辑最多支持 4 张参考图，请移除多余的图片");
   if (body.mode === "frames" && !body.first_id && !body.last_id) throw new Error("首尾帧模式至少要放一张首帧或尾帧");
   if (body.mode === "ref" || body.mode === "image") {
     const valid = new Set(trayLabels().filter(t => t.label).map(t => t.label));
@@ -810,7 +812,7 @@ async function checkRewriter() {
   if(modeAtCheck !== state.mode) return;
   const sw = $("#useRewrite");
   if (!ok) sw.checked = false;
-  else if (sw.disabled) sw.checked = true;
+  else if (sw.disabled) sw.checked = !(state.mode==="image" && state.tray.length);
   sw.disabled = !ok;
   $("#btnRewrite").disabled = !ok;
   sw.closest("label").title = ok ? "" : imageLocal ? "图片的改写要用 Gemini 或 OpenAI 端点（本地 9B 是视频专用）"

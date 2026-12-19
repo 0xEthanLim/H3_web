@@ -66,6 +66,7 @@ const Studio = (() => {
     };
     c.onlostpointercapture=c.onpointercancel=c.onpointerup=e=>{if(e.pointerId===activePen)activePen=null;};
   }
+  const params=new Map();
   function tune(reset=false, a=null) {
     const edit=state.tray.some(t=>assetById(t.id)?.kind==="image");
     const first=assetById(state.tray[0]?.id);
@@ -74,28 +75,32 @@ const Studio = (() => {
     const available=!!state.config?.config?.image?.sft_ready;
     el("baseBox").hidden=!edit;
     el("sftHint").hidden=available;
-    for(const o of el("editBase").options)o.disabled=o.value!=="dirty"&&!available;
+    for(const o of el("editBase").options)o.disabled=["pair","sft"].includes(o.value)&&!available;
     const tag=String(edit);
     if (!reset && tuned===tag) return;
+    if (!reset && tuned) params.set(tuned,advanced());
+    if (!reset) a=params.get(tag);
+    if (edit && tuned!==tag) el("useRewrite").checked=false;
     tuned=tag;
-    el("editBase").value=a?.base??"dirty";
+    el("editBase").value=edit?(a?.base??"qwen"):"dirty";
+    const qwen=edit && val("editBase")==="qwen";
     el("refine").value=a?.refine??.15;
-    el("strengthBox").hidden=!edit;
+    el("strengthBox").hidden=!edit||qwen;
     el("denoiseBox").hidden=!edit;
     el("denoise").value=String(a?.denoise ?? 1);
     el("hiresBox").hidden=edit;
     const preset=val("preset");
-    el("aSteps").value=a?.steps ?? (preset==="quick"?16:preset==="fine"?40:edit?30:25);
-    el("aCfg").value=a?.cfg ?? (edit?4:2);
+    el("aSteps").value=a?.steps ?? (preset==="quick"?16:preset==="fine"?40:edit&&!qwen?30:25);
+    el("aCfg").value=a?.cfg ?? (qwen?1:edit?4:2);
     el("strength").value=a?.strength ?? 1;
     el("sampler").value=a?.sampler ?? (edit?"euler":"er_sde");
-    el("scheduler").value=a?.scheduler ?? (edit?"normal":"simple");
-    el("negative").value=a?.negative ?? "worst quality, bad anatomy, watermark, jpeg artifact, extra fingers, bad hands, fused limbs";
+    el("scheduler").value=a?.scheduler ?? (edit&&!qwen?"normal":"simple");
+    el("negative").value=a?.negative ?? (qwen?"":"worst quality, bad anatomy, watermark, jpeg artifact, extra fingers, bad hands, fused limbs");
     el("hires").checked=a?.hires ?? (preset==="fine" || (preset!=="quick" && state.imageSize!=="1K"));
     el("refineBox").hidden=!el("hires").checked;
   }
   function advanced() {
-    return {base:val("editBase"),refine:+val("refine"),mask:paintId&&el("paintOn").checked?{id:paintId,lines:strokes}:null,
+    return {dualEngine:true,base:val("editBase"),refine:+val("refine"),mask:paintId&&el("paintOn").checked?{id:paintId,lines:strokes}:null,
       steps:+val("aSteps"),cfg:+val("aCfg"),strength:+val("strength"),negative:val("negative"),
       denoise:+val("denoise"),sampler:val("sampler"),scheduler:val("scheduler"),hires:el("hires").checked};
   }
@@ -138,6 +143,11 @@ const Studio = (() => {
     state.videoMode=d.videoMode || "ref";
     state.imageSize=d.image_size || "1K";
     state.tray=(d.tray||[]).filter(t=>assetById(t.id));
+    if(d.mode==="image" && state.tray.length!==(d.tray||[]).length){
+      state.tray=[];
+      el("prompt").value="";
+      return toast("草稿参考图失效，已停止恢复。请重新添加图片。",true);
+    }
     state.first=assetById(d.first_id)?d.first_id:null;state.last=assetById(d.last_id)?d.last_id:null;
     state.aspect=d.aspect;state.resolution=d.resolution;state.intensity=d.intensity;
     setTop(d.top==="image" && state.config.config.image?.installed===false?"video":d.top || "video");
@@ -146,9 +156,10 @@ const Studio = (() => {
     el("fastMode").checked=d.fast!==false;
     el("rewriteText").value=d.edited||"";el("rewriteBox").hidden=!d.edited;
     state.rewriteSig=d.valid?signature():null;
-    tune(true,d.advanced);syncSegs();renderTray();renderSlots();renderLibrary();renderHighlight();
+    const oldEdit=state.tray.length && d.mode==="image" && !d.advanced?.dualEngine;
+    tune(true,oldEdit?{mask:d.advanced?.mask}:d.advanced);syncSegs();renderTray();renderSlots();renderLibrary();renderHighlight();
     await checkRewriter();
-    if(!el("useRewrite").disabled) el("useRewrite").checked=!!d.rewrite;
+    if(!el("useRewrite").disabled) el("useRewrite").checked=!oldEdit && !!d.rewrite;
     if(state.tray.length!==d.tray.length || (d.first_id&&!state.first) || (d.last_id&&!state.last)) toast("部分参考素材已移除，请重新选择",true);
   }
   async function init() {
@@ -202,12 +213,12 @@ const Studio = (() => {
     el("queuePanel").hidden=!queue.length&&!data.notice;
     el("queueTitle").textContent=data.notice || "生成队列 · "+n+" 项进行中或等待中";
     const button=(k,label)=>'<button class="pill small" data-q="'+k+'">'+label+'</button>';
-    const html=queue.map(t=>'<div data-queue="'+t.id+'"><b>'+({waiting:"等待",running:"生成中",starting:"提交中",failed:"失败"})[t.state]+' · '+(t.mode==="image"?(t.base==="sft"?"MOSS SFT":"Dirty-Moss"):"视频")+'</b> '+esc(t.prompt)+'<small> #'+esc(t.seed)+'</small>'+
+    const html=queue.map(t=>'<div data-queue="'+t.id+'"><b>'+({waiting:"等待",running:"生成中",starting:"提交中",failed:"失败"})[t.state]+' · '+(t.mode==="image"?(t.base==="qwen"?"Noct-Q V4":t.base==="sft"?"MOSS SFT":"Dirty-Moss"):"视频")+'</b> '+esc(t.prompt)+'<small> #'+esc(t.seed)+'</small>'+
       (t.error?'<div class="error">'+esc(t.error)+'</div>':'')+
       (t.state==="waiting"?button("up","上移")+button("down","下移")+button("cancel","取消"):t.state==="failed"?button("retry","重试")+button("cancel","移除"):"")+'</div>').join("");
     if(el("queueList").innerHTML!==html) el("queueList").innerHTML=html;
   }
-  const model=j=>j.image?(j.advanced?.base==="sft"?"MOSS SFT":({moss:"Dirty-Moss",qwen:"Noct-Q",ph3:"P-H3"}[j.engine]||"旧版图片")):"H3";
+  const model=j=>j.image?(j.advanced?.base==="sft"?"MOSS SFT":({moss:"Dirty-Moss",qwen:"Noct-Q V4",ph3:"P-H3"}[j.engine]||"旧版图片")):"H3";
   const day=j=>{const d=new Date(j.created*1000);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10);};
   const works=()=>state.jobs.filter(j=>j.status==="done"&&(j.image||j.video||j.full_video));
   function gallery(){
@@ -276,7 +287,7 @@ const Studio = (() => {
     const a=j.advanced;
     const extra=a?.mask?" · 局部重绘":a?.hires?" · 二次强度 "+(a.refine??.15):"";
     el("workInfo").textContent=[model(j)+extra,day(j),j.width+" × "+j.height,"种子 "+j.seed,(j.refs?.length||0)+" 张参考",
-      j.steps+" 步",a?("CFG "+a.cfg+" · "+a.sampler+" / "+a.scheduler+(j.refs?.length?" · 编辑 LoRA "+a.strength+" · 重绘 "+(a.denoise??1):a.hires?" · 高清重绘":"")):"",
+      j.steps+" 步",a?("CFG "+a.cfg+" · "+a.sampler+" / "+a.scheduler+(j.refs?.length?(j.engine==="qwen"?"":" · 编辑 LoRA "+a.strength)+" · 重绘 "+(a.denoise??1):a.hires?" · 高清重绘":"")):"",
       j.finished?"任务用时 "+Math.max(0,Math.round(j.finished-j.created))+" 秒":""].filter(Boolean).join("  ·  ")+"\n"+(j.final_prompt||j.prompt)+(a?.negative?"\n负面提示词："+a.negative:"");
     el("workActions").innerHTML='<button class="pill yellow" data-op="star">'+(j.favorite?"取消收藏":"收藏")+'</button><button class="pill" data-op="reuse">复用设置</button><a class="pill" href="'+url+'&download=1" download>下载原件</a>'+
       (j.image?'<button class="pill" data-op="edit">继续编辑</button><button class="pill" data-op="video">转视频</button>':'');
@@ -311,6 +322,10 @@ const Studio = (() => {
   }
   function bind(){
     paintBind();
+    el("editBase").onchange=()=>{
+      el("preset").value="normal";
+      tune(true,{base:val("editBase"),mask:advanced().mask});
+    };
     el("hires").onchange=()=>{el("refineBox").hidden=!el("hires").checked;};
     pane("compose");
     el("dock").onclick=e=>{const b=e.target.closest("button");if(b)pane(b.dataset.pane);};
@@ -328,7 +343,7 @@ const Studio = (() => {
     }
     el("largeText").oninput=()=>{el("prompt").value=val("largeText");renderHighlight();markStale();};
     el("preset").onchange=()=>tune(true,{mask:advanced().mask,base:val("editBase")});
-    el("defaults").onclick=()=>{el("preset").value="normal";tune(true);};
+    el("defaults").onclick=()=>{el("preset").value="normal";tune(true,{mask:advanced().mask});};
     el("advanced").oninput=e=>{if(e.target.id!=="preset")el("preset").value="manual";};
     el("imgSizeSeg").addEventListener("click",()=>{if(val("preset")==="normal")el("hires").checked=state.imageSize!=="1K";el("refineBox").hidden=!el("hires").checked;});
     el("seed").oninput=()=>{el("strategy").value=val("seed")===""?"random":"fixed";};

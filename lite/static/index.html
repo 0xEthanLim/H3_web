@@ -142,9 +142,10 @@
               <option value="0.55">保留原图 · 微调</option>
             </select><small>保留模式以首图为底，比例不同时居中裁剪。全图都会参与重绘。</small></label>
             <label id="baseBox" class="wide" hidden>编辑底模<select id="editBase">
+              <option value="qwen">Qwen 2.1 · Noct-Q V4（默认）</option>
               <option value="dirty">Dirty-Moss BF16</option>
               <option value="sft">MOSS SFT INT8</option>
-              <option value="pair">同种子对照 · 两张（批次选 1）</option>
+              <option value="pair">Dirty / SFT 同种子对照 · 两张（批次选 1）</option>
             </select><small id="sftHint">对照需在新版②勾选 INSTALL_SFT，再运行②③。</small></label>
             <div id="paintBox" class="wide" hidden>
               <label><input type="checkbox" id="paintOn"> 局部重绘首图</label>

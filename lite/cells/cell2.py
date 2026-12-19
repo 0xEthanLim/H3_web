@@ -345,6 +345,7 @@ def _install_lite(bundle, use_drive, rewriter, images):
             raise RuntimeError("ComfyUI 缺少 MOSS 编辑节点。请重跑①更新 ComfyUI，然后运行②③。")
         for key, (size, sha) in moss["WEIGHTS"].items():
             files[key] = ("Comfy-Org/MOSS-Image", key, moss["REVISION"], size, sha)
+        files.update(moss["Q_FILES"])
         if globals().get("INSTALL_SFT", False):
             key = "diffusion_models/" + moss["SFT"]
             files[key] = ("Comfy-Org/MOSS-Image", key, moss["REVISION"], *moss["SFT_META"])
@@ -373,5 +374,5 @@ globals().pop("MOSS", None)
 _start_download = time.monotonic()
 MOSS = _install_lite(_bundle, USE_DRIVE_CACHE, INCLUDE_REWRITER, INSTALL_IMAGE)
 globals().pop("QWEN", None)
-print("✅ H3" + (" + Dirty-Moss 文生图、单图和多图编辑" if MOSS else "") +
+print("✅ H3" + (" + Dirty-Moss 文生图、Qwen 图生图" if MOSS else "") +
       f" 已就绪，用时 {(time.monotonic()-_start_download)/60:.1f} 分钟。请运行③。")

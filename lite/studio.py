@@ -45,7 +45,7 @@ class Studio:
             self.s.image_refs(req, req["prompt"])
             from moss_graph import options
             req["advanced"] = options(req)
-            if req["advanced"]["base"] != "dirty" and not self.s.load_config()["image"].get("sft_ready"):
+            if req["advanced"]["base"] in ("sft","pair") and not self.s.load_config()["image"].get("sft_ready"):
                 raise ValueError("请在新版②勾选 INSTALL_SFT 并运行②③")
         pair = req["mode"] == "image" and req["advanced"]["base"] == "pair"
         if pair and n != 1:
