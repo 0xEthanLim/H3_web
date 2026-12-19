@@ -54,16 +54,26 @@ VIDEO = {
 
 
 def _civitai_key():
-    key = os.environ.get("CIVITAI_TOKEN", "").strip()
-    if not key:
+    names = ("CIVITAI_TOKEN", "CIVITAI_API_KEY", "CIVITAI_API_TOKEN")
+    for name in names:
+        key = os.environ.get(name, "").strip()
+        if key:
+            return key
+    from google.colab import userdata
+    problem = "未添加 CIVITAI_TOKEN。请在 Colab 左侧 🔑 密钥添加此项并打开「笔记本访问权限」。"
+    for name in names:
         try:
-            from google.colab import userdata
-            key = (userdata.get("CIVITAI_TOKEN") or "").strip()
-        except Exception:
-            pass
-    if not key:
-        raise RuntimeError("未找到 Dirty-Moss 缓存。请在 Colab 左侧「密钥」授权 CIVITAI_TOKEN，然后重跑②。")
-    return key
+            key = (userdata.get(name) or "").strip()
+            if key:
+                return key
+            problem = f"{name} 的值为空，请填写 Civitai API Key。"
+        except Exception as exc:
+            kind = type(exc).__name__
+            if kind == "NotebookAccessError":
+                problem = f"已找到 {name}，请在 Colab 左侧 🔑 密钥打开该项的「笔记本访问权限」。"
+            elif kind not in ("SecretNotFoundError", "KeyError"):
+                problem = f"读取 {name} 失败（{kind}），请检查 Colab 密钥连接和访问权限。"
+    raise RuntimeError(problem + " 然后重跑②。已有原版底模也可放在 MyDrive/H3_models/Dirty-Moss.safetensors 并勾选 USE_DRIVE_CACHE。")
 
 
 def _dirty_download(url, path, size):
@@ -146,6 +156,10 @@ def _install_lite(bundle, use_drive, rewriter, images):
         target.parent.mkdir(parents=True, exist_ok=True)
         if not sized(target, size):
             tmp = target.with_suffix(".safetensors.part")
+            if target.name == moss["UNET"] and not cached:
+                mounted = Path("/content/drive/MyDrive/H3_models") / target.name
+                if sized(mounted, size):
+                    cached = mounted
             if sized(cached, size):
                 print("从云盘复制", target.name)
                 shutil.copyfile(cached, tmp)
@@ -161,7 +175,7 @@ def _install_lite(bundle, use_drive, rewriter, images):
                 digest = hashlib.file_digest(fp, "sha256").hexdigest()
             if digest != sha:
                 tmp.unlink()
-                raise RuntimeError(f"{target.name} SHA-256 不符，请关闭云盘缓存后重跑②。")
+                raise RuntimeError(f"{target.name} SHA-256 不符，请检查云盘同名缓存文件，移走损坏的缓存后重跑②。")
             tmp.replace(target)
         if cached and not sized(cached, size):
             print("写入云盘缓存", target.name)
