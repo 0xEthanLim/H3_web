@@ -211,27 +211,46 @@
 
 <nav id="dock"><button data-pane="compose" class="on">创作</button><button data-pane="results">任务 <span id="pending"></span></button><button data-pane="works">作品</button><button data-pane="library">素材</button><button data-pane="settings">设置</button></nav>
 <dialog id="writer"><div class="studioLine"><strong>编辑提示词</strong><button class="pill blue" id="applyText">完成</button></div><textarea id="largeText"></textarea></dialog>
-<dialog id="works">
-  <div class="studioLine"><h2>作品 <small id="total"></small></h2><button class="pill small" id="selectWorks" aria-pressed="false">选择</button><button class="pill" data-close>关闭</button></div>
-  <div class="studioLine workFilters" id="workFilters" role="group" aria-label="筛选作品">
-    <button class="pill small" data-type="" aria-pressed="true">全部</button>
-    <button class="pill small" data-type="image" aria-pressed="false">图片</button>
-    <button class="pill small" data-type="video" aria-pressed="false">视频</button>
-    <button class="pill small" data-type="star" aria-pressed="false">收藏</button>
-  </div>
+<dialog id="works" aria-labelledby="worksHeading">
+  <header class="worksHeader">
+    <div class="worksTitle">
+      <h2 id="worksHeading">作品 <small id="total"></small></h2>
+      <button type="button" class="workBtn" id="selectWorks" aria-pressed="false">选择</button>
+      <button type="button" class="workBtn workIcon" data-close aria-label="关闭作品页" autofocus>×</button>
+    </div>
+    <div id="workFilters" role="group" aria-label="筛选作品">
+      <button type="button" data-type="" aria-pressed="true">全部</button>
+      <button type="button" data-type="image" aria-pressed="false">图片</button>
+      <button type="button" data-type="video" aria-pressed="false">视频</button>
+      <button type="button" data-type="star" aria-pressed="false">收藏</button>
+    </div>
+  </header>
   <div id="wall"><div id="tiles"></div></div>
-  <div class="studioLine bulk" id="bulkWorks" hidden><button class="pill small" id="pickAll">全选</button><span id="picked"></span><button class="pill small" data-bulk="star">收藏</button><button class="pill small" data-bulk="zip">打包下载</button><button class="pill small" data-bulk="lib">加入素材库</button><button class="pill small danger" data-bulk="delete">删除</button></div>
+  <footer id="bulkWorks" hidden>
+    <div class="bulkSummary"><span id="picked"></span><button type="button" class="workBtn" id="pickAll">全选</button></div>
+    <div class="bulkActions"><button type="button" class="workBtn" data-bulk="star">收藏</button><button type="button" class="workBtn" data-bulk="zip">打包下载</button><button type="button" class="workBtn" data-bulk="lib">加入素材库</button><button type="button" class="workBtn danger" data-bulk="delete">删除</button></div>
+  </footer>
 </dialog>
-<dialog id="viewer">
-  <div class="studioLine"><button class="pill" id="prevWork">上一件</button><b id="position"></b><button class="pill" id="nextWork">下一件</button><button class="pill" data-close>关闭</button></div>
-  <div id="stage"></div><div id="comparison" hidden>
-    <div class="studioLine"><button class="pill small" data-show="split">滑动对比</button><button class="pill small" data-show="side">并排</button><button class="pill small" data-show="before">原图</button><button class="pill small" data-show="after">成品</button></div>
-    <input type="range" id="split" min="0" max="100" value="50" aria-label="原图可见比例"><div id="similar"></div>
+<dialog id="viewer" aria-label="作品预览">
+  <header class="viewerHeader">
+    <button type="button" class="workBtn" data-close autofocus>返回</button>
+    <div class="viewerPaging">
+      <button type="button" class="workBtn workIcon" id="prevWork" aria-label="上一件">‹</button>
+      <span id="position" aria-live="polite"></span>
+      <button type="button" class="workBtn workIcon" id="nextWork" aria-label="下一件">›</button>
+    </div>
+  </header>
+  <div id="viewerBody">
+    <div id="stage"></div>
+    <div id="comparison" hidden>
+      <div class="studioLine"><button type="button" class="workBtn" data-show="split">滑动对比</button><button type="button" class="workBtn" data-show="side">并排</button><button type="button" class="workBtn" data-show="before">原图</button><button type="button" class="workBtn" data-show="after">成品</button></div>
+      <input type="range" id="split" min="0" max="100" value="50" aria-label="原图可见比例"><div id="similar"></div>
+    </div>
+    <details id="workDetails"><summary>详情与更多操作</summary>
+      <div id="workInfo"></div><div class="studioLine" id="workExtras"></div>
+    </details>
   </div>
-  <div class="studioLine" id="workActions"></div>
-  <details id="workDetails"><summary>详情与更多操作</summary>
-    <div id="workInfo"></div><div class="studioLine" id="workExtras"></div>
-  </details>
+  <footer id="workActions"></footer>
 </dialog>
 <!-- 设置 -->
 <dialog id="settings">

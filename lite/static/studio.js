@@ -254,18 +254,25 @@ const Studio = (() => {
     for(const id of selected) if(!ids.has(id)) selected.delete(id);
     el("workFilters").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.type===workType));
     el("bulkWorks").hidden=!selecting;
-    el("selectWorks").textContent=selecting?"退出选择":"选择";
+    el("selectWorks").textContent=selecting?"完成":"选择";
     el("selectWorks").setAttribute("aria-pressed",selecting);
+    el("selectWorks").disabled=!shown.length&&!selecting;
     el("total").textContent=shown.length+" 件";
     el("picked").textContent="已选 "+selected.size;
     el("pickAll").textContent=shown.length && shown.length===selected.size?"取消全选":"全选";
+    el("pickAll").disabled=!shown.length;
     document.querySelectorAll("[data-bulk]").forEach(b=>b.disabled=!selected.size);
     const sig=JSON.stringify([selecting,shown.map(j=>[j.id,!!j.favorite])]);
     if(sig!==lastGrid){
       lastGrid=sig;
-      el("tiles").innerHTML=shown.map(j=>'<article data-work="'+esc(j.id)+'"><button data-open><img loading="lazy" src="'+media(j)+
-        (j.image?"&preview=1":"&poster=1")+'" alt=""><span>'+(j.image?"图片":"视频")+' · '+day(j)+'</span></button>'+
-        (selecting?'<input aria-label="选择作品" type="checkbox">':"")+'</article>').join("")||'<p class="hint">暂无作品</p>';
+      el("tiles").innerHTML=shown.map(j=>{
+        const date=day(j),type=j.image?"图片":"视频";
+        return '<article data-work="'+esc(j.id)+'"><button type="button" data-open aria-label="'+
+          (selecting?"选择":"查看")+date+'的'+type+'"><span class="workThumb"><img loading="lazy" decoding="async" src="'+media(j)+
+          (j.image?"&preview=1":"&poster=1")+'" alt="">'+(!j.image?'<span class="workPlay" aria-hidden="true">▶</span>':"")+
+          '</span><span class="workCaption"><span>'+type+'</span><time datetime="'+date+'">'+date+'</time></span></button>'+
+          (selecting?'<input aria-label="选择'+date+'的'+type+'" type="checkbox">':"")+'</article>';
+      }).join("")||'<p class="worksEmpty">'+({image:"还没有图片",video:"还没有视频",star:"还没有收藏作品"}[workType]||"还没有作品")+'</p>';
     }
     el("tiles").querySelectorAll("input").forEach(a=>{a.checked=selected.has(a.closest("article").dataset.work);});
   }
@@ -314,14 +321,15 @@ const Studio = (() => {
     el("prevWork").disabled=el("nextWork").disabled=list.length<2;
     el("workDetails").open=false;
     el("comparison").hidden=true;el("similar").textContent="";show("after");
-    el("workActions").innerHTML='<a class="pill" download>下载原件</a><button class="pill" data-op="reuse">复用设置</button>'+
-      '<button class="pill" data-op="star">'+(j.favorite?"已收藏":"收藏")+'</button>';
-    el("workExtras").innerHTML=(j.image?'<button class="pill" data-op="edit">继续编辑</button><button class="pill" data-op="video">转视频</button>':'')+
-      (j.image&&j.refs?.length?'<button class="pill" data-op="compare">对比原图</button>':'')+
-      (j.video&&j.full_video?'<button class="pill" data-op="variant"></button>':'')+
-      '<button class="pill" data-op="copy">复制提示词</button><button class="pill" data-op="library">加入素材库</button>'+
-      '<button class="pill danger" data-op="delete">删除作品</button>';
+    el("workActions").innerHTML='<a class="workBtn workPrimary" download>下载原件</a><button class="workBtn" data-op="reuse">复用设置</button>'+
+      '<button class="workBtn" data-op="star" aria-pressed="'+Boolean(j.favorite)+'">'+(j.favorite?"已收藏":"收藏")+'</button>';
+    el("workExtras").innerHTML=(j.image?'<button class="workBtn" data-op="edit">继续编辑</button><button class="workBtn" data-op="video">转视频</button>':'')+
+      (j.image&&j.refs?.length?'<button class="workBtn" data-op="compare">对比原图</button>':'')+
+      (j.video&&j.full_video?'<button class="workBtn" data-op="variant"></button>':'')+
+      '<button class="workBtn" data-op="copy">复制提示词</button><button class="workBtn" data-op="library">加入素材库</button>'+
+      '<button class="workBtn danger" data-op="delete">删除作品</button>';
     workMedia(j);
+    el("viewerBody").scrollTop=0;
     const a=j.advanced;
     const extra=a?.mask?" · 局部重绘":a?.hires?" · 二次强度 "+(a.refine??.15):"";
     el("workInfo").textContent=[model(j)+extra,day(j),j.width+" × "+j.height,"种子 "+j.seed,(j.refs?.length||0)+" 张参考",
@@ -348,7 +356,9 @@ const Studio = (() => {
       await star([j.id],!j.favorite);
       if(current===j){
         current=state.jobs.find(item=>item.id===j.id)||j;
-        el("workActions").querySelector('[data-op="star"]').textContent=current.favorite?"已收藏":"收藏";
+        const button=el("workActions").querySelector('[data-op="star"]');
+        button.textContent=current.favorite?"已收藏":"收藏";
+        button.setAttribute("aria-pressed",Boolean(current.favorite));
       }
       return;
     }
@@ -421,7 +431,7 @@ const Studio = (() => {
     document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
     el("workFilters").onclick=e=>{
       const b=e.target.closest("[data-type]");if(!b)return;
-      workType=b.dataset.type;grid();
+      if(workType!==b.dataset.type){workType=b.dataset.type;grid();el("wall").scrollTop=0;}
     };
     el("selectWorks").onclick=()=>{selecting=!selecting;selected.clear();grid();};
     el("pickAll").onclick=()=>{selected=selected.size===shown.length?new Set():new Set(shown.map(j=>j.id));grid();};
