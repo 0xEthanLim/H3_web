@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent
 COMFY = Path("/content/ComfyUI")
 APP = Path("/content/minimax-h3-colab/toybox")
 LOCAL = Path("/content/h3toybox_lite")
+MOSS_GRAPH = runpy.run_path(str(ROOT / "moss_graph.py"))
 
 
 def alive(proc):
@@ -82,18 +83,17 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     cfg.pop("guides", None)
     cfg["agent"] = dict(cfg.get("agent") or {}, provider="gemini")
     if installed:
+        if weights != MOSS_GRAPH["WEIGHTS"]:
+            raise RuntimeError("Dirty-Moss 下载清单已更新，请重跑②③。")
         for key, meta in weights.items():
             path = COMFY / "models" / key
-            if not path.is_file() or path.stat().st_size != meta[3]:
+            if not path.is_file() or path.stat().st_size != meta[0]:
                 raise RuntimeError(f"请重跑②补齐 {key}")
-    cfg["image"] = dict(cfg.get("image") or {}, engine="qwen", installed=installed,
-                        unet="NoctQ_V4_int8_convrot.safetensors",
-                        clip="qwen3vl_8b_int8_convrot.safetensors", vae="qwen_image_2.1_vae_bf16.safetensors",
-                        spec_t2i=str(APP/"guides/qwen_image_2.1_t2i_spec.txt"),
-                        spec_edit=str(APP/"guides/qwen_image_2.1_edit_spec.txt"))
+    cfg["image"] = MOSS_GRAPH["settings"](APP / "guides", installed)
     keyfile = (data if save_keys else LOCAL) / "secrets.json"
     # Keep a warm engine for UI-only reloads. Discover newly installed models after ②.
-    signature = (str(output_root), tuple(sorted(str(p) for p in (COMFY / "models").rglob("*.safetensors"))))
+    signature = (str(output_root), (COMFY / "comfy_extras/nodes_moss_image.py").stat().st_mtime_ns if installed else 0,
+                 tuple(sorted((str(p), p.stat().st_mtime_ns) for p in (COMFY / "models").rglob("*.safetensors"))))
     reuse = alive(state.get("comfy")) and state.get("signature") == signature
     app_signature = (revision, signature, installed, save_keys)
     if alive(state.get("toybox")) and alive(state.get("comfy")):
@@ -108,11 +108,7 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
         with urllib.request.urlopen("http://127.0.0.1:8188/queue", timeout=5) as r:
             queue = json.load(r)
         if queue.get("queue_running") or queue.get("queue_pending"):
-            print("队列中有任务，保留当前服务，仅更新访问入口。任务结束后重跑③应用新设置。")
-            return
-    tmp = cfg_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(cfg_path)
+            raise RuntimeError("当前有生成任务，原服务继续运行。请等队列清空后重跑③应用新设置。")
     if not reuse:
         stop(state.get("toybox"))
         stop(state.get("comfy"))
@@ -123,15 +119,21 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     else:
         print("已沿用运行中的 ComfyUI。")
     if installed:
-        for node in ("TextEncodeQwenImage21", "QwenImage21Cache"):
+        for node in ("TextEncodeMOSSImageEdit", "EmptyFlux2LatentImage", "SkipLayerGuidanceDiTSimple",
+                     "ImageScaleToTotalPixels", "LoraLoaderModelOnly", "ModelSamplingAuraFlow", "CLIPLoader"):
             with urllib.request.urlopen("http://127.0.0.1:8188/object_info/"+node, timeout=30) as r:
-                if node not in json.load(r):
-                    raise RuntimeError(f"ComfyUI 缺少 {node}，请更新①，或取消生图重跑②③。")
+                info = json.load(r).get(node, {})
+                option = {"TextEncodeMOSSImageEdit": "Moss-Image-Edit", "CLIPLoader": "moss_image"}.get(node)
+                if not info or (option and option not in json.dumps(info["input"])):
+                    raise RuntimeError(f"ComfyUI 缺少 {option or node}，请重跑①②③更新。")
     stop(state.get("toybox"))
+    tmp = cfg_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(cfg_path)
     spawn(state, "toybox", [str(ROOT / "launch.py")], APP, "http://127.0.0.1:8190/api/config",
-          H3_LITE_QWEN="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
+          H3_LITE_MOSS="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
     state["app_signature"] = app_signature
-    print("已启用 H3 视频和音频。", "已安装 Qwen Noct-Q V4 生图。" if installed else "未安装 Qwen Noct-Q V4，已隐藏图片页。")
+    print("已启用 H3 视频和音频。", "已启用 Dirty-Moss · 文生图 / 单图编辑 / 多图编辑（最多 4 张）。" if installed else "未安装图片模型，已隐藏图片页。")
     print("作品和素材目录", data)
     if not drive_enabled:
         print("⚠️ 当前使用临时存储，请在运行环境释放前下载原片。")

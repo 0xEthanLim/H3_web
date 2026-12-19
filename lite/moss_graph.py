@@ -1,0 +1,160 @@
+"""Dirty-Moss for Lite. This module is also read by the model installer in ②."""
+import re
+import threading
+
+
+UNET = "Dirty-Moss.safetensors"
+CLIP = "qwen3.5_9b_int8_convrot.safetensors"
+VAE = "flux2-vae.safetensors"
+EDIT = "moss_image_edit_lora_rank_64_bf16.safetensors"
+REVISION = "2929efe3cdd506c0a430bcfca70a9a8d805cc095"
+DIRTY_URL = "https://civitai.com/api/download/models/3423156?fileId=3317613"
+WEIGHTS = {
+    "diffusion_models/" + UNET: (10164673760, "c67a8edc95c709d00b1da68b98d376372923dd6a1c1bfbab1dee1baaf78de99e"),
+    "text_encoders/" + CLIP: (9748121532, "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a"),
+    "vae/" + VAE: (336211292, "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"),
+    "loras/" + EDIT: (297382216, "17a48b8c605dcffdedb92a2b887d18cf316505be90802717669fb6556098dcdf"),
+}
+MAX_REFS = 4
+NEGATIVE = "worst quality, bad anatomy, watermark, jpeg artifact, extra fingers, bad hands, fused limbs"
+
+
+def settings(guides, installed):
+    return dict(engine="moss", installed=installed, unet=UNET, clip=CLIP, vae=VAE,
+                edit_lora=EDIT, steps=25, cfg=2.0, edit_steps=30, edit_cfg=4.0,
+                spec_t2i=str(guides / "moss_t2i.txt"), spec_edit=str(guides / "moss_edit.txt"))
+
+
+def node(kind, **inputs):
+    return {"class_type": kind, "inputs": inputs}
+
+
+def image_graph(cfg, prompt, w, h, refs, seed):
+    """Retain the upstream job tracker IDs and the output directory used by Lite."""
+    im = cfg["image"]
+    if len(refs) > MAX_REFS:
+        raise ValueError("Dirty-Moss 最多支持 4 张参考图")
+    g = {
+        "iu": node("UNETLoader", unet_name=im["unet"], weight_dtype="default"),
+        "il": node("CLIPLoader", clip_name=im["clip"], type="moss_image", device="default"),
+        "iv": node("VAELoader", vae_name=im["vae"]),
+        "ie": node("EmptyFlux2LatentImage", width=w, height=h, batch_size=1),
+        "isave": node("SaveImage", images=["id", 0], filename_prefix="H3Toybox/img"),
+    }
+    sampler = dict(model=["im", 0], positive=["ienc", 0], negative=["ineg", 0], seed=seed)
+    samples = ["isamp", 0]
+    if refs:
+        # Comfy-Org image_moss_image_edit uses zero-based autogrow sockets on BOTH branches.
+        g["ilo"] = node("LoraLoaderModelOnly", model=["iu", 0], lora_name=im["edit_lora"], strength_model=1.0)
+        g["im"] = node("SkipLayerGuidanceDiTSimple", model=["ilo", 0], double_layers="",
+                       single_layers="22", start_percent=0.0, end_percent=1.0)
+        inputs = dict(clip=["il", 0], vae=["iv", 0], edit_format="Moss-Image-Edit", image_strength=1.0)
+        for i, item in enumerate(refs):
+            g[f"ir{i}"] = node("LoadImage", image=item["comfy_name"])
+            g[f"isc{i}"] = node("ImageScaleToTotalPixels", image=[f"ir{i}", 0],
+                                upscale_method="lanczos", megapixels=1.0 if i == 0 else 0.5,
+                                resolution_steps=32)
+            inputs[f"images.image_{i}"] = [f"isc{i}", 0]
+        prompt = re.sub(r"<image(\d+)>", r"Picture \1", prompt, flags=re.I)
+        g["ienc"] = node("TextEncodeMOSSImageEdit", prompt=prompt, **inputs)
+        g["ineg"] = node("TextEncodeMOSSImageEdit", prompt=NEGATIVE, **inputs)
+        g["isamp"] = node("KSampler", **sampler, latent_image=["ie", 0], steps=im["edit_steps"],
+                          cfg=im["edit_cfg"], sampler_name="euler", scheduler="normal", denoise=1.0)
+    else:
+        g["im"] = node("ModelSamplingAuraFlow", model=["iu", 0], shift=5.0)
+        g["ienc"] = node("CLIPTextEncode", clip=["il", 0], text=prompt)
+        g["ineg"] = node("CLIPTextEncode", clip=["il", 0], text=NEGATIVE)
+        sampler.update(cfg=im["cfg"], sampler_name="er_sde", scheduler="simple")
+        g["isamp"] = node("KSampler", **sampler, latent_image=["ie", 0], steps=im["steps"], denoise=1.0)
+        if max(w, h) > 1024:
+            # Keep the requested size as the final output, even for a non-square aspect.
+            def first(px):
+                return max(32, round(px / 1.5 / 32) * 32)
+
+            g["ie"]["inputs"].update(width=first(w), height=first(h))
+            g["ibase"] = node("VAEDecode", samples=samples, vae=["iv", 0])
+            g["iup"] = node("ImageScale", image=["ibase", 0], upscale_method="lanczos",
+                            width=w, height=h, crop="disabled")
+            g["ihi"] = node("VAEEncode", pixels=["iup", 0], vae=["iv", 0])
+            g["irefine"] = node("KSampler", **sampler, latent_image=["ihi", 0], steps=8, denoise=0.15)
+            samples = ["irefine", 0]
+    g["id"] = node("VAEDecode", samples=samples, vae=["iv", 0])
+    return g
+
+
+def check_image_wiring(entry, refs):
+    """Check the graph recorded by Comfy, including each scale node and source filename."""
+    ran = (entry.get("prompt") or [None, None, {}])[2]
+
+    def follow(link):
+        return ran.get(link[0], {}) if isinstance(link, list) and len(link) == 2 and link[1] == 0 else {}
+
+    sample = ran.get("isamp", {}).get("inputs", {})
+    guidance = follow(sample.get("model"))
+    lora = follow(guidance.get("inputs", {}).get("model"))
+    if refs and (lora.get("class_type") != "LoraLoaderModelOnly" or lora.get("inputs", {}).get("lora_name") != EDIT):
+        return "没有加载 MOSS 编辑 LoRA，请重跑③。"
+    for branch in ("positive", "negative"):
+        enc = follow(sample.get(branch))
+        for i, item in enumerate(refs):
+            inp = enc.get("inputs", {})
+            scaled = follow(inp.get(f"images.image_{i}"))
+            src = follow(scaled.get("inputs", {}).get("image"))
+            if (enc.get("class_type") != "TextEncodeMOSSImageEdit" or inp.get("vae") != ["iv", 0]
+                    or scaled.get("class_type") != "ImageScaleToTotalPixels" or src.get("class_type") != "LoadImage"
+                    or src.get("inputs", {}).get("image") != item["comfy_name"]):
+                return f"第 {i+1} 张参考图未正确接入 MOSS 编辑节点（{branch}）。"
+    return None
+
+
+def install(server):
+    if getattr(server, "_lite_moss", False):
+        return
+    generate = server.generate_image
+    queue = server.queue_prompt
+    lock = threading.Lock()
+    last = None
+
+    def image_refs(req, text):
+        # The first tray image remains the canvas even when the prompt names picture 2 first.
+        index = {item["id"]: item for item in server.library_index()}
+        refs = []
+        for entry in req.get("tray", []):
+            item = index.get(entry["id"])
+            if not item or item.get("kind") != "image" or not item.get("comfy_name"):
+                raise ValueError("请从参考栏移除失效素材、视频和音频，再编辑图片。")
+            refs.append(item)
+        if len(refs) > MAX_REFS:
+            raise ValueError("Dirty-Moss 最多支持 4 张参考图")
+
+        def mention(m):
+            n = int(m.group(2))
+            if m.group(1).lower() not in ("图片", "圖片", "image") or not 1 <= n <= len(refs):
+                raise ValueError(f"{m.group(0)} 没有对应的参考图")
+            return f"Picture {n}"
+
+        return server.MENTION_RE.sub(mention, text), refs
+
+    def generate_image(cfg, req):
+        if req.get("tray"):
+            cfg = dict(cfg, image=dict(cfg["image"], steps=cfg["image"]["edit_steps"]))
+        return generate(cfg, req)
+
+    def queue_with_release(cfg, wf):
+        nonlocal last
+        mode = "image" if "isamp" in wf and "isave" in wf else "h3"
+        with lock:
+            if last and mode != last:
+                pending = server.comfy(cfg, "/queue")
+                if not pending.get("queue_running") and not pending.get("queue_pending"):
+                    server.comfy(cfg, "/free", {"unload_models": True, "free_memory": True})
+            result = queue(cfg, wf)
+            last = mode
+            return result
+
+    server.image_refs = image_refs
+    server.image_graph = image_graph
+    server.generate_image = generate_image
+    server.check_image_wiring = check_image_wiring
+    server.queue_prompt = queue_with_release
+    server._lite_moss = True

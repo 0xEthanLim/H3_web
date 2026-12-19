@@ -11,8 +11,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path.cwd()))
 import server as upstream
 
-if os.environ.get("H3_LITE_QWEN") == "1":
-    from qwen_graph import install
+if os.environ.get("H3_LITE_MOSS") == "1":
+    from moss_graph import install
     install(upstream)
 
 MESSAGES = json.loads((HERE / "zh_cn.json").read_text(encoding="utf-8"))

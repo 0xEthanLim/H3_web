@@ -11,12 +11,12 @@ const PLACEHOLDER = {
   text: "用文字描述整支视频：画面、动作、对白、声音。\n例：深夜的便利商店，店员一边打哈欠一边补货，门铃突然响起，一只淋湿的橘猫走了进来。",
   agent: "一句话说你想要的短片，参考图会自动分配到每一段。\n例：@图片1 的少女在月下花田遇见一只迷路的小狐狸，最后抱着它一起回家。\n做好之后，可以在下面用一句话修改（例：第二段改成下雨），只会重做受影响的段落。",
   projects: "写一句想法、粘贴一份大纲，按「🎬 开一部新作品」；或点下面的方块继续做已有的作品。\n例：外送员小雨在暴雨夜送餐到顶楼豪宅，开门的是三年前不告而别的前男友阿凯……",
-  image: "描述你想要的画面；有参考图就用 @ 标记它们。\n例：@图片1 的女孩穿着 @图片2 的外套，站在雨夜的霓虹街口，回头看镜头。\n画好之后按「🎬 变成视频」，这张图就会直接当首帧动起来。",
+  image: "直接描述画面，或添加图片后写出想改的细节。\n单图示例　把白天改为黄昏，保留建筑和构图。\n多图示例　把 @图片1 的花瓶换成 @图片2 的陶罐，保留原来的光线和背景。",
 };
 const TASK_NAME = { Ref2VA: "参考", T2VA: "纯文字", I2VA: "首帧", FL2VA: "首尾帧", L2VA: "尾帧", T2I: "文生图", Edit: "参考生图" };
 const REF_HINT = {
   ref: "在素材库按「＋参考」加入，再用 <b>@</b> 标记；视频可以切成「延伸」",
-  image: "Noct-Q V4 · 支持多张参考图，用 <b>@</b> 标记；不标记就照顺序全部使用",
+  image: "Dirty-Moss · 无图时文生图，1 张时编辑，2–4 张时以第一张为底图。按顺序使用全部图片，可用 <b>@图片2</b> 指定参考。",
   agent: "角色、场景的参考图（照顺序叫 图片1、图片2…），规划模型会决定每一段用哪几张",
 };
 // tray-using modes that only take pictures
@@ -24,7 +24,7 @@ const PICTURE_TRAY = new Set(["image", "agent"]);
 
 const state = {
   library: [], folders: [], folder: null, tray: [], libKind: "all", mode: "ref", first: null, last: null,
-  aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K", top: "video", videoMode: "ref",
+  aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1K", top: "video", videoMode: "ref",
   config: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
   modelsCache: null, modelsAt: 0, composing: false,
 };
@@ -224,7 +224,7 @@ function addToTray(id) {
   if (state.tray.some(t => t.id === id)) return;
   const kind = assetById(id).kind;
   if (PICTURE_TRAY.has(state.mode) && kind !== "image") return toast("这里只能用图片当参考", true);
-  const limits = { image: state.mode === "image" ? 8 : 9, video: 3, audio: 3 };
+  const limits = { image: state.mode === "image" ? 4 : 9, video: 3, audio: 3 };
   if (state.tray.filter(t => assetById(t.id).kind === kind && !t.extend).length >= limits[kind])
     return toast(`${KIND_LABEL[kind]}最多 ${limits[kind]} 个`, true);
   state.tray.push({ id, use_audio: true, extend: false });
@@ -419,7 +419,8 @@ function insertMention(label, replaceFrom) {
 // ------------------------------------------------------------ rewrite + generate
 function requestBody() {
   return {
-    mode: state.mode, prompt: $("#prompt").value, tray: state.mode === "ref" || state.mode === "image" ? state.tray : [],
+    mode: state.mode, prompt: $("#prompt").value,
+    tray: state.mode === "image" ? state.tray.filter(t => assetById(t.id)?.kind === "image") : state.mode === "ref" ? state.tray : [],
     image_size: state.imageSize,
     first_id: state.mode === "frames" ? state.first : null, last_id: state.mode === "frames" ? state.last : null,
     seconds: +$("#seconds").value, aspect: state.aspect, resolution: state.resolution, intensity: state.intensity,
@@ -462,6 +463,7 @@ function setBusy(busy, label) {
 function validate() {
   const body = requestBody();
   if (!body.prompt.trim()) throw new Error("请先写一段描述");
+  if (body.mode === "image" && body.tray.length > 4) throw new Error("Dirty-Moss 最多支持 4 张参考图，请移除多余的图片");
   if (body.mode === "frames" && !body.first_id && !body.last_id) throw new Error("首尾帧模式至少要放一张首帧或尾帧");
   if (body.mode === "ref" || body.mode === "image") {
     const valid = new Set(trayLabels().filter(t => t.label).map(t => t.label));
