@@ -22,12 +22,15 @@ class Studio:
         self.cv = threading.Condition()
         self.data = server.load_json(self.path, dict(items=[], receipts=[]))
         self.notice = ""
+        self.batch = None
         for t in self.data["items"]:
             if t["state"] in ("starting", "running"):
                 t.update(state="failed", error="服务曾重启，请核对生成记录后再重试。")
 
     def save(self):
         self.s.save_json(self.path, self.data)
+        if self.batch is not None:
+            self.batch.record(self.data["items"])
         self.cv.notify_all()
 
     def submit(self, body):

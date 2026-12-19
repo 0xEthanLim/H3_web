@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import secrets
 import socket
 import subprocess
 import sys
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 COMFY = Path("/content/ComfyUI")
 APP = Path("/content/minimax-h3-colab/toybox")
 LOCAL = Path("/content/h3toybox_lite")
+DRIVE = Path("/content/drive")
 MOSS_GRAPH = runpy.run_path(str(ROOT / "moss_graph.py"))
 
 
@@ -66,6 +68,13 @@ class UpdateDeferred(Exception):
     pass
 
 
+def batch_command(state, action):
+    req = urllib.request.Request(f"http://127.0.0.1:8190/internal/drive-batch/{action}", data=b"",
+        headers={"X-H3-Batch-Token": state["batch_token"]})
+    with urllib.request.urlopen(req, timeout=20) as reply:
+        return json.load(reply)
+
+
 def check_busy():
     def read(port, path):
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/{path}", timeout=5) as r:
@@ -106,7 +115,7 @@ def check_busy():
     raise UpdateDeferred("旧服务尚未空闲，请核对任务页后重跑③。")
 
 
-def launch(state, drive_enabled, save_keys, installed, weights, revision):
+def launch(state, drive_enabled, save_keys, installed, weights, revision, wait_for_batch=False):
     if not (COMFY / "main.py").is_file() or not (APP / "server.py").is_file():
         raise RuntimeError("请先运行①②。")
     check_ports(state)
@@ -116,10 +125,10 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     data = LOCAL / "data"
     if drive_enabled:
         from google.colab import drive
-        drive.mount("/content/drive")
-        if not Path("/content/drive/MyDrive").is_dir():
+        drive.mount(str(DRIVE))
+        if not DRIVE.is_mount() or not (DRIVE / "MyDrive").is_dir():
             raise RuntimeError("云盘未挂载。仅临时使用时可取消 SAVE_TO_DRIVE 后重跑 ③。")
-        data = Path("/content/drive/MyDrive/H3Toybox_Lite")
+        data = DRIVE / "MyDrive/H3Toybox_Lite"
     root = data
     output_root = root / STORAGE["WORKS"]
     data = root / STORAGE["SYSTEM"]
@@ -150,11 +159,10 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     if alive(state.get("toybox")) and alive(state.get("comfy")):
         if reuse and state.get("app_signature") == app_signature:
             try:
-                with urllib.request.urlopen("http://127.0.0.1:8190/api/config", timeout=5) as r:
-                    if "config" in json.load(r):
-                        print("已复用 ComfyUI 和 Toybox。")
-                        return
-            except (OSError, ValueError):
+                if batch_command(state, "ping").get("ok"):
+                    print("已复用 ComfyUI 和 Toybox。")
+                    return
+            except (KeyError, OSError, ValueError):
                 pass
         check_busy()
     if alive(state.get("toybox")):
@@ -187,8 +195,11 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(cfg_path)
+    state["batch_token"] = secrets.token_urlsafe(32)
     spawn(state, "toybox", [str(ROOT / "launch.py")], APP, "http://127.0.0.1:8190/api/config",
-          H3_LITE_MOSS="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
+          H3_LITE_MOSS="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data),
+          H3TOYBOX_SECRETS=str(keyfile), H3_LITE_BATCH_TOKEN=state["batch_token"],
+          H3_LITE_WAIT_FOR_BATCH="1" if wait_for_batch else "0")
     state["app_signature"] = app_signature
     print("已启用 H3 视频和音频。", "已启用 Dirty-Moss 文生图 / Qwen Noct-Q V4 图生图（最多 4 张）。" if installed else "未安装图片模型，已隐藏图片页。")
     print("作品目录", output_root, "｜素材库", root / STORAGE["LIBRARY"])
@@ -227,9 +238,76 @@ def status(state):
     print(" · ".join(k + (" 在线" if alive(state.get(k)) else " 未启动") for k in ("comfy", "toybox", "gate", "tunnel")))
 
 
-def start(state, drive_enabled, save_keys, installed, weights, revision, public, force=False):
+def batch_progress(state):
+    deadline = time.monotonic() + 600
+    previous = None
+    errors = 0
+    while True:
+        if not alive(state.get("toybox")) or not alive(state.get("comfy")):
+            raise RuntimeError("生成服务已退出，无法确认本批次结果。请检查③的启动日志和 Drive 作品目录。")
+        try:
+            report = batch_command(state, "poll")
+        except (OSError, ValueError) as exc:
+            errors += 1
+            if errors >= 3:
+                raise RuntimeError("无法读取任务或校验成品。请检查工作台队列和 Drive 连接。") from exc
+        else:
+            errors = 0
+            if report.get("ready"):
+                return report
+            accepted, pending = report["accepted"], report["pending"]
+            if not accepted and time.monotonic() >= deadline:
+                return None
+            if (accepted, pending) != previous:
+                if accepted:
+                    print(f"本批已接收 {accepted} 项 · {pending} 项仍在排队或执行", flush=True)
+                previous = accepted, pending
+        time.sleep(3)
+
+
+def finish_drive_batch(state):
+    from google.colab import drive
     try:
-        serve(state, drive_enabled, save_keys, installed, weights, revision, public, force)
+        report = batch_progress(state)
+    except (Exception, KeyboardInterrupt):
+        try:
+            batch_command(state, "release")
+        except (OSError, ValueError):
+            pass
+        raise
+    if report is None:
+        batch_command(state, "release")
+        print("10 分钟内没有收到任务，③结束等待。需要批量同步时重跑③。", flush=True)
+        return
+
+    print("本批任务已结束，正在等待 Drive 上传完成…", flush=True)
+    try:
+        if not DRIVE.is_mount():
+            raise RuntimeError("Drive 尚未挂载。")
+        drive.flush_and_unmount()
+        if DRIVE.is_mount():
+            raise RuntimeError("Drive 仍处于挂载状态。")
+    except Exception as exc:
+        raise RuntimeError("未确认 Drive 同步完成。重跑勾选 WAIT_FOR_BATCH 的③可重试本批同步。") from exc
+
+    print(f"Drive 已同步并卸载 · 完成 {report['done']} 项 · 已校验 {report['files']} 个成品 · "
+          f"失败或不完整 {len(report['failed'])} 项 · 已取消 {report['cancelled']} 项。", flush=True)
+    print("成品见「我的云端硬盘 / H3Toybox_Lite / 01_作品」。继续生成时重跑③重新挂载 Drive。", flush=True)
+    batch_command(state, "synced")
+    for issue in report["failed"]:
+        print(issue, flush=True)
+    if report["failed"]:
+        raise RuntimeError("仍有失败或缺少成品的任务，请核对任务记录后重试。")
+
+
+def start(state, drive_enabled, save_keys, installed, weights, revision, public, force=False, wait_for_batch=False):
+    if wait_for_batch and not drive_enabled:
+        raise ValueError("批次等待需要勾选 SAVE_TO_DRIVE。")
+    try:
+        launch(state, drive_enabled, save_keys, installed, weights, revision, wait_for_batch)
+        batch = batch_command(state, "arm" if wait_for_batch else "release")
+        if not batch.get("resume_sync"):
+            serve(state, public, force)
     except UpdateDeferred as exc:
         print("暂缓更新 ·", exc)
         return
@@ -245,10 +323,13 @@ def start(state, drive_enabled, save_keys, installed, weights, revision, public,
     print("✅ H3 Toybox Lite · MiniMax H3", "＋ Dirty-Moss BF16" if installed else "",
           "· 云盘已连接" if drive_enabled else "· 临时存储")
     status(state)
+    if wait_for_batch:
+        if not batch.get("resume_sync"):
+            print("③正在等待工作台的图片或视频任务。请在 10 分钟内提交，整批结束后会同步 Drive。", flush=True)
+        finish_drive_batch(state)
 
 
-def serve(state, drive_enabled, save_keys, installed, weights, revision, public, force):
-    launch(state, drive_enabled, save_keys, installed, weights, revision)
+def serve(state, public, force):
     if not public:
         stop(state.get("tunnel"))
         stop(state.get("gate"))

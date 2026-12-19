@@ -7,7 +7,7 @@ import tempfile
 
 
 def _load_lite(bundle):
-    names = ("colab.py", "launch.py", "moss_graph.py", "media_graph.py", "storage_graph.py", "studio.py", "static/studio.js", "static/studio.css", "authproxy.py",
+    names = ("colab.py", "launch.py", "batch_graph.py", "moss_graph.py", "media_graph.py", "storage_graph.py", "studio.py", "static/studio.js", "static/studio.css", "authproxy.py",
              "tunnel.py", "zh_cn.json", "static/app.js", "static/index.html", "static/style.css")
     root = bundle.namelist()[0].split("/")[0]
     sources = {name: bundle.read(f"{root}/lite/{name}") for name in names}
@@ -36,4 +36,5 @@ if "MOSS" not in globals() or "INSTALL_IMAGE" not in globals() or bool(MOSS) != 
     raise RuntimeError("请先替换并运行 Lite 的 Dirty-Moss 版②，再运行③。")
 _lite_state = globals().get("_lite_state", {})
 _lite, _version = _load_lite(_bundle)
-_lite["start"](_lite_state, SAVE_TO_DRIVE, SAVE_API_KEYS, INSTALL_IMAGE, MOSS, _version, TUNNEL, globals().get("FORCE_NEW_URL", False))
+_lite["start"](_lite_state, SAVE_TO_DRIVE, SAVE_API_KEYS, INSTALL_IMAGE, MOSS, _version, TUNNEL,
+               force=globals().get("FORCE_NEW_URL", False), wait_for_batch=globals().get("WAIT_FOR_BATCH", False))

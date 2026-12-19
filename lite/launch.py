@@ -1,10 +1,12 @@
 """Launch from the upstream toybox directory. Keep its models, workflow and job format."""
+import hmac
 import json
 import os
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from batch_graph import DriveBatch
 from media_graph import send_media
 import storage_graph
 import threading
@@ -20,6 +22,12 @@ if os.environ.get("H3_LITE_MOSS") == "1":
 
 storage_graph.install(upstream)
 studio = Studio(upstream)
+batch = studio.batch = DriveBatch(studio)
+upstream.agent_worker = batch.worker(upstream.agent_worker)
+upstream.join_worker = batch.worker(upstream.join_worker)
+BATCH_TOKEN = os.environ.get("H3_LITE_BATCH_TOKEN", "")
+if os.environ.get("H3_LITE_WAIT_FOR_BATCH") == "1":
+    batch.command("arm")
 
 MESSAGES = json.loads((HERE / "zh_cn.json").read_text(encoding="utf-8"))
 PAGES = {"/static/studio.js":"studio.js", "/static/studio.css":"studio.css","/": "index.html", "/static/index.html": "index.html",
@@ -60,6 +68,23 @@ def media_path(job_id, kind):
 class LiteHandler(upstream.Handler):
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path.startswith("/internal/drive-batch/"):
+            token = self.headers.get("X-H3-Batch-Token", "").encode()
+            if not BATCH_TOKEN or not hmac.compare_digest(token, BATCH_TOKEN.encode()):
+                return self.send_error(404)
+            try:
+                return self.send_json(batch.command(path.rsplit("/", 1)[-1]))
+            except (ValueError, KeyError, OSError) as exc:
+                return self.send_json({"error": str(exc)}, 503)
+        with batch.request() as allowed:
+            if not allowed:
+                return self.drive_sync_notice()
+            return self.post(path)
+
+    def drive_sync_notice(self):
+        return self.send_json({"error": "本批次已收尾。等③同步结束后，重跑③可重新挂载 Drive 并继续。"}, 503)
+
+    def post(self, path):
         if path.startswith("/api/studio/"):
             try:
                 if self.headers.get_content_type() != "application/json" or int(self.headers.get("Content-Length",0)) > 1000000:
@@ -92,6 +117,12 @@ class LiteHandler(upstream.Handler):
         return super().send_json(data, code)
 
     def do_GET(self):
+        with batch.request() as allowed:
+            if not allowed:
+                return self.drive_sync_notice()
+            return self.get()
+
+    def get(self):
         url = urlsplit(self.path)
         if url.path.startswith("/api/studio/"):
             try:
