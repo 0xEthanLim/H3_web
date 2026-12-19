@@ -215,7 +215,11 @@ def _run_downloads(files, models, cache, moss, hf_key):
             def update(self,n=1):
                 self.n += n
                 report(self.n)
-            def update_transfer(self,*args,**kw):
+            # Xet detects aggregation via update_transfer and expects both hooks.
+            # Only reconstruction bytes advance the unified file progress.
+            def update_transfer(self, *args, **kw):
+                pass
+            def set_transfer_postfix_str(self, *args, **kw):
                 pass
         if _length(target)==size or _length(tmp)==size:
             report(size)
