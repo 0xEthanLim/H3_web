@@ -16,6 +16,9 @@ LOCAL = Path("/content/h3toybox_lite")
 MOSS_GRAPH = runpy.run_path(str(ROOT / "moss_graph.py"))
 
 
+STORAGE = runpy.run_path(str(ROOT / "storage_graph.py"))
+
+
 def alive(proc):
     return proc is not None and proc.poll() is None
 
@@ -73,11 +76,13 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
         if not Path("/content/drive/MyDrive").is_dir():
             raise RuntimeError("云盘未挂载。仅临时使用时可取消 SAVE_TO_DRIVE 后重跑 ③。")
         data = Path("/content/drive/MyDrive/H3Toybox_Lite")
-    output_root = data / "output"
-    (output_root / "H3Toybox").mkdir(parents=True, exist_ok=True)
+    root = data
+    output_root = root / STORAGE["WORKS"]
+    data = root / STORAGE["SYSTEM"]
     (COMFY / "input").mkdir(exist_ok=True)
     cfg_path = data / "config.json"
-    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    previous = cfg_path if cfg_path.is_file() else root / "config.json"
+    cfg = json.loads(previous.read_text(encoding="utf-8")) if previous.is_file() else {}
     cfg.update(comfy_url="http://127.0.0.1:8188", comfy_input_dir=str(COMFY / "input"),
                skills_dir="/content/t8-enhancer/directional_skills", free_after_rewrite=True)
     cfg.pop("guides", None)
@@ -109,8 +114,15 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
             queue = json.load(r)
         if queue.get("queue_running") or queue.get("queue_pending"):
             raise RuntimeError("当前有生成任务，原服务继续运行。请等队列清空后重跑③应用新设置。")
+    if alive(state.get("toybox")):
+        for file, active in (("jobs.json", {"queued", "running", "joining"}),
+                             ("agent_runs.json", {"queued", "planning", "generating"})):
+            path = previous.parent / file
+            if path.is_file() and any(j.get("status") in active for j in json.loads(path.read_text("utf8"))):
+                raise RuntimeError("请打开网页等任务和短片合并结束，再运行③。")
+    stop(state.get("toybox"))
+    STORAGE["organize"](root)
     if not reuse:
-        stop(state.get("toybox"))
         stop(state.get("comfy"))
         print("正在启动 ComfyUI…")
         spawn(state, "comfy", ["main.py", "--listen", "127.0.0.1", "--port", "8188",
@@ -126,7 +138,6 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
                 option = {"TextEncodeMOSSImageEdit": "Moss-Image-Edit", "CLIPLoader": "moss_image"}.get(node)
                 if not info or (option and option not in json.dumps(info["input"])):
                     raise RuntimeError(f"ComfyUI 缺少 {option or node}，请重跑①②③更新。")
-    stop(state.get("toybox"))
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(cfg_path)
@@ -134,7 +145,7 @@ def launch(state, drive_enabled, save_keys, installed, weights, revision):
           H3_LITE_MOSS="1" if installed else "0", H3TOYBOX_PORT="8190", H3TOYBOX_DATA=str(data), H3TOYBOX_SECRETS=str(keyfile))
     state["app_signature"] = app_signature
     print("已启用 H3 视频和音频。", "已启用 Dirty-Moss · 文生图 / 单图编辑 / 多图编辑（最多 4 张）。" if installed else "未安装图片模型，已隐藏图片页。")
-    print("作品和素材目录", data)
+    print("作品目录", output_root, "｜素材库", root / STORAGE["LIBRARY"])
     if not drive_enabled:
         print("⚠️ 当前使用临时存储，请在运行环境释放前下载原片。")
 

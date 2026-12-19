@@ -7,7 +7,7 @@ import tempfile
 
 
 def _load_lite(bundle):
-    names = ("colab.py", "launch.py", "moss_graph.py", "media_graph.py", "authproxy.py",
+    names = ("colab.py", "launch.py", "moss_graph.py", "media_graph.py", "storage_graph.py", "authproxy.py",
              "tunnel.py", "zh_cn.json", "static/app.js", "static/index.html", "static/style.css")
     root = bundle.namelist()[0].split("/")[0]
     sources = {name: bundle.read(f"{root}/lite/{name}") for name in names}

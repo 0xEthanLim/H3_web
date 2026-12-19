@@ -621,7 +621,8 @@ function renderJobs() {
         ${j.status === "done" && (hasJobMedia(j, "full_video") || hasJobMedia(j, "video")) ?
           `<a class="pill small" href="${jobMediaUrl(j.id, selectedVideo(j))}&amp;download=1" download title="下载当前所选视频的原文件">⬇ 原片</a>` : ""}
         ${j.status === "done" && (j.image || j.video || j.full_video) ? `<button class="pill small mint" data-act="tolib">＋加入素材库</button>` : ""}
-        <button class="pill small" data-act="del" title="删除此任务记录（保留成品）">删除记录</button>
+        <button class="pill small" data-act="del" ${["done", "error"].includes(j.status) ? "" : "disabled"}
+          title="任务结束后可删除记录和对应的成品文件">${j.image || j.video || j.full_video ? "删除作品" : "删除记录"}</button>
       </div></div></div>`;
   });
   // New completions and polling should not reset the active player's position.
@@ -1121,9 +1122,10 @@ function bind() {
       }
       if (act === "tovideo") await imageToVideo(job);
       if (act === "del") {
-        const active = ["queued", "running", "joining"].includes(job.status);
-        if (active && !confirm("删除这条任务记录？如果任务仍在运行，它会继续生成，成品文件也会保留。")) return;
-        await api("api/jobs/delete", { id: job.id });
+        const what = job.full_video && job.video ? "延伸完整版和新片段" : job.image ? "图片" : job.video || job.full_video ? "视频" : "";
+        if (!confirm(what ? "确定删除这条记录和对应的" + what + "？\n开启云盘保存时，云盘中的原文件也会删除。素材库副本和参考素材保留。" : "确定删除这条任务记录？")) return;
+        const result = await api("api/jobs/delete", { id: job.id, delete_files: true });
+        toast(result.shared ? "记录已删除，其他任务共用的文件已保留" : result.removed ? "已删除记录和 " + result.removed + " 个成品文件" : "记录已删除，未找到对应成品文件");
         await loadJobs();
       }
     } catch (err) { toast(err.message, true); }

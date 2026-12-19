@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from media_graph import send_media
+import storage_graph
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path.cwd()))
@@ -14,6 +15,8 @@ import server as upstream
 if os.environ.get("H3_LITE_MOSS") == "1":
     from moss_graph import install
     install(upstream)
+
+storage_graph.install(upstream)
 
 MESSAGES = json.loads((HERE / "zh_cn.json").read_text(encoding="utf-8"))
 PAGES = {"/": "index.html", "/static/index.html": "index.html",
@@ -47,28 +50,27 @@ def media_path(job_id, kind):
     job = next((j for j in jobs if j.get("id") == job_id), None)
     if not job or job.get("status") != "done":
         return None
-    item = job.get(kind)
-    if kind == "full_video":
-        if item != job_id + "_full.mp4":
-            return None
-        root, folder, name = upstream.OUTPUTS, "", item
-    else:
-        if not isinstance(item, dict) or item.get("type", "output") != "output":
-            return None
-        root = upstream.DATA / "output"
-        folder, name = item.get("subfolder", ""), item.get("filename")
-    if folder not in ("", "H3Toybox") or not isinstance(name, str) or not name:
-        return None
-    if "/" in name or "\\" in name or "\x00" in name:
-        return None
-    path = (root / folder / name).resolve()
-    extensions = upstream.IMAGE_EXT if kind == "image" else upstream.VIDEO_EXT
-    if root.resolve() in path.parents and path.suffix.lower() in extensions and path.is_file():
-        return path
-    return None
+    path = storage_graph.resolve(upstream, job, kind)
+    return path if path and path.is_file() else None
 
 
 class LiteHandler(upstream.Handler):
+    def do_POST(self):
+        if urlsplit(self.path).path != "/api/jobs/delete":
+            return super().do_POST()
+        try:
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError("请从作品卡片确认删除。")
+            body = self.body_json()
+            if not isinstance(body, dict) or body.get("delete_files") is not True or not body.get("id"):
+                raise ValueError("请刷新网页，再确认删除成品和记录。")
+            result = storage_graph.delete_job(upstream, body["id"])
+        except ValueError as exc:
+            return self.send_json({"error": str(exc)}, 400)
+        except OSError:
+            return self.send_json({"error": "删除未完成，请检查云盘连接后重试。已删除的文件无需重复处理。"}, 500)
+        return self.send_json(result)
+
     def send_json(self, data, code=200):
         if isinstance(data, dict):
             data = display_fields(data)
