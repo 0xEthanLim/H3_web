@@ -58,7 +58,7 @@ def spawn(state, name, args, cwd, url, **env):
             pass
         time.sleep(2)
     stop(proc)
-    print(log.read_text(errors="replace")[-3000:])
+    report_log(log)
     raise RuntimeError(f"{name} 未能启动，请查看 {log}")
 
 
@@ -159,7 +159,49 @@ def mobile(state, force=False):
     return tunnel["connect"](state, ROOT, LOCAL, alive, stop, spawn, force)
 
 
-def start(state, drive_enabled, save_keys, installed, weights, revision, public):
+def report_log(log):
+    import re
+    try:
+        with log.open("rb") as f:
+            f.seek(max(0, log.stat().st_size - 2400))
+            lines = f.read().decode("utf8", "replace").splitlines()
+        for line in lines[-18:]:
+            if not re.search(r"(?i)token|api.?key|password|secret|authorization|https?://|[?&]k=", line):
+                print(line[:360])
+    except OSError:
+        pass
+
+
+def status(state):
+    import shutil
+    try:
+        gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.used,memory.total",
+              "--format=csv,noheader,nounits"], text=True, timeout=5, stderr=subprocess.DEVNULL)
+        name, used, total = gpu.splitlines()[0].split(", ")
+        print(f"{name} · 显存 {int(used)/1024:.1f}/{int(total)/1024:.1f} GiB · 磁盘可用 {shutil.disk_usage(LOCAL.parent).free/2**30:.1f} GiB")
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        print("未能读取 GPU 或磁盘状态。")
+    print(" · ".join(k + (" 在线" if alive(state.get(k)) else " 未启动") for k in ("comfy", "toybox", "gate", "tunnel")))
+
+
+def start(state, drive_enabled, save_keys, installed, weights, revision, public, force=False):
+    try:
+        serve(state, drive_enabled, save_keys, installed, weights, revision, public, force)
+    except Exception:
+        print("启动异常，自动诊断")
+        status(state)
+        if installed:
+            for key, meta in weights.items():
+                path = COMFY / "models" / key
+                if not path.is_file() or path.stat().st_size != meta[0]:
+                    print("缺少或大小异常", key)
+        raise
+    print("✅ H3 Toybox Lite · MiniMax H3", "＋ Dirty-Moss BF16" if installed else "",
+          "· 云盘已连接" if drive_enabled else "· 临时存储")
+    status(state)
+
+
+def serve(state, drive_enabled, save_keys, installed, weights, revision, public, force):
     if not public:
         stop(state.get("tunnel"))
         stop(state.get("gate"))
@@ -168,7 +210,7 @@ def start(state, drive_enabled, save_keys, installed, weights, revision, public)
     launch(state, drive_enabled, save_keys, installed, weights, revision)
     if public:
         try:
-            if mobile(state):
+            if mobile(state, force=force):
                 return
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             print("公网入口启动失败，保留当前生成服务。", exc)

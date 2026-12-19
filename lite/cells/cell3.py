@@ -36,4 +36,4 @@ if "MOSS" not in globals() or "INSTALL_IMAGE" not in globals() or bool(MOSS) != 
     raise RuntimeError("请先替换并运行 Lite 的 Dirty-Moss 版②，再运行③。")
 _lite_state = globals().get("_lite_state", {})
 _lite, _version = _load_lite(_bundle)
-_lite["start"](_lite_state, SAVE_TO_DRIVE, SAVE_API_KEYS, INSTALL_IMAGE, MOSS, _version, TUNNEL)
+_lite["start"](_lite_state, SAVE_TO_DRIVE, SAVE_API_KEYS, INSTALL_IMAGE, MOSS, _version, TUNNEL, globals().get("FORCE_NEW_URL", False))
