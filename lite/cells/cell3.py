@@ -36,5 +36,12 @@ if "MOSS" not in globals() or "INSTALL_IMAGE" not in globals() or bool(MOSS) != 
     raise RuntimeError("请先替换并运行 Lite 的 Dirty-Moss 版②，再运行③。")
 _lite_state = globals().get("_lite_state", {})
 _lite, _version = _load_lite(_bundle)
+if globals().get("KEEPALIVE", True):
+    try:
+        _audio_path = _bundle.namelist()[0].split("/")[0] + "/lite/optional/keepalive.py"
+        print("手机静音保活 · 若未自动播放请点 ▶，任务完成后可暂停。")
+        exec(compile(_bundle.read(_audio_path), _audio_path, "exec"), {})
+    except Exception as exc:
+        print(f"静音播放器加载失败，继续启动服务：{exc}")
 _lite["start"](_lite_state, SAVE_TO_DRIVE, SAVE_API_KEYS, INSTALL_IMAGE, MOSS, _version, TUNNEL,
                force=globals().get("FORCE_NEW_URL", False), wait_for_batch=globals().get("WAIT_FOR_BATCH", False))
