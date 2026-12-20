@@ -122,23 +122,6 @@ def new_tunnel(local, stop):
     return None
 
 
-def show_qr(login_url):
-    try:
-        import sys
-        from IPython.display import display
-        try:
-            import qrcode
-        except ImportError:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                            "qrcode==8.2"], check=True, timeout=45, capture_output=True)
-            import qrcode
-        code = qrcode.QRCode(box_size=5, border=4)
-        code.add_data(login_url)
-        display(code.make_image(fill_color="black", back_color="white").get_image())
-    except Exception:
-        print("二维码生成失败，请复制上方完整链接。")
-
-
 def connect(state, root, local, alive, stop, spawn, force=False):
     if not alive(state.get("toybox")):
         raise RuntimeError("请先运行③。")
@@ -168,10 +151,9 @@ def connect(state, root, local, alive, stop, spawn, force=False):
         print("已复用在线隧道。")
     # Gate exchanges k for an HttpOnly cookie and redirects to a clean URL.
     login_url = url + "/?" + urlencode({"k": state["password"]})
-    print("📱 手机 / 电脑一键登录（请复制下面的完整链接）")
+    print("手机和电脑均可点击或复制下方完整链接登录")
     print(login_url)
-    show_qr(login_url)
     if NG_URL.fullmatch(url):
         print("如出现 ngrok 提示，请点击 Visit Site。")
-    print("二维码和完整链接可直接访问你的工作区，请勿转发或截图。分享笔记本前请清除输出。")
+    print("完整链接可直接访问你的工作区，请勿转发或截图。分享笔记本前请清除输出。")
     return True

@@ -10,7 +10,7 @@
 | --- | --- |
 | ① 环境检查 | 选择 L4，首次安装前确认有 72 GiB 可用磁盘。 |
 | ② 下载模型 | 只做视频时取消勾选 `INSTALL_IMAGE`。已有模型会自动复用。 |
-| ③ 启动服务 | 电脑点击输出中的链接，手机扫描二维码。请勿公开链接、二维码或口令。 |
+| ③ 启动服务 | 手机和电脑共用输出中的登录链接。请勿公开链接或口令。 |
 
 ③ 默认等待整批任务完成，启动后请按输出提示在 10 分钟内提交任务。
 
@@ -42,7 +42,7 @@ exec(compile(_data, "lite/cells/cell1.py", "exec"), globals())
 需要开关时，用下方代码替换③，取消勾选 `KEEPALIVE` 即可关闭。
 
 ```python
-#@title ③ 启动 H3 Toybox · 电脑点击链接 · 手机扫码
+#@title ③ 启动 H3 Toybox
 #@markdown 批次等待会在作品同步到 Drive 后卸载云盘并结束本格。继续生成时重跑③。
 TUNNEL = True  #@param {type:"boolean"}
 KEEPALIVE = True  #@param {type:"boolean"}
