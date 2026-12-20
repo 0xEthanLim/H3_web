@@ -21,6 +21,19 @@
 - **继续生成**　批次同步完成、③结束后，重跑③。
 - **更换网址**　勾选③的 `FORCE_NEW_URL` 后重跑。若有任务正在生成，先等待完成，避免中断。
 
+## ① 环境检查加载代码
+
+已有 Lite 笔记本时，将①整格替换一次。下次安装时运行即可。
+
+```python
+#@title ① 检查环境并安装 ComfyUI、节点和 H3 Toybox（GPU 或驱动不符合要求时停止安装）
+from urllib.request import urlopen
+_url = "https://raw.githubusercontent.com/0xEthanLim/H3_web/main/lite/cells/cell1.py"
+with urlopen(_url, timeout=60) as _r:
+    _data = _r.read()
+exec(compile(_data, "lite/cells/cell1.py", "exec"), globals())
+```
+
 <a id="keepalive"></a>
 
 ## 手机保活加载代码
@@ -40,11 +53,11 @@ exec(compile(_data, "lite/optional/keepalive.py", "exec"), {})
 
 | 功能 | Lite | 完整版 |
 | --- | --- | --- |
-| 笔记本加载的脚本 | [② 下载](lite/cells/cell2.py) · [③ 启动](lite/cells/cell3.py) | [① 至 ③](cells/) |
+| 笔记本加载的脚本 | [① 安装](lite/cells/cell1.py) · [② 下载](lite/cells/cell2.py) · [③ 启动](lite/cells/cell3.py) | [① 至 ③](cells/) |
 | 网页界面 | [工作台与作品库](lite/static/) | [界面与后端补丁](files/) |
 | 任务与保存 | [批次](lite/batch_graph.py) · [Drive 同步](lite/colab.py) | [作品归档](files/archive_media.py) |
 | 图片工作流 | [Dirty-Moss 与 Qwen](lite/moss_graph.py) | [MOSS](files/moss_graph.py) |
 
-Lite ①保存在本地笔记本中。②③运行时从本仓库 `main` 分支下载代码，使用笔记本中的参数。请保留原有单元格，避免直接用运行脚本覆盖它们。
+Lite ①②③和可选保活格运行时从本仓库 `main` 分支下载代码，使用笔记本中的参数。请保留原有单元格，避免直接用运行脚本覆盖它们。
 
 完整版维护时，若上游更新了 `server.py`，请核对 [media_edits.json](files/media_edits.json) 中的补丁锚点。原始参考版本为 [44708d4](https://github.com/dseditor/minimax-h3-colab/commit/44708d4aa17e30fc8b56be375387ba2106936a9c)。
